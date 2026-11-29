@@ -1,0 +1,270 @@
+"use client";
+
+import { getAccessToken } from "@/lib/supabase-browser";
+import type {
+  AnalysisResult,
+  BacktestResult,
+  Instrument,
+  Market,
+  PaperAccount,
+  Signal,
+  Timeframe,
+} from "@/lib/types";
+
+const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function request<T>(
+  path: string,
+  options: { method?: string; body?: unknown; auth?: boolean } = {}
+): Promise<T> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (options.auth !== false) {
+    const token = await getAccessToken();
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+  }
+  let res: Response;
+  try {
+    res = await fetch(`${API_URL}${path}`, {
+      method: options.method ?? "GET",
+      headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      cache: "no-store",
+    });
+  } catch (e) {
+    throw new ApiError(0, `Backend unreachable at ${API_URL} (${e})`);
+  }
+  const text = await res.text();
+  let data: unknown = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = { detail: text };
+  }
+  if (!res.ok) {
+    const detail =
+      (data as { detail?: string })?.detail ?? `Request failed (${res.status})`;
+    throw new ApiError(res.status, typeof detail === "string" ? detail : JSON.stringify(detail));
+  }
+  return data as T;
+}
+
+// ---------------------------------------------------------------- markets
+export interface InstrumentsResponse {
+  market: Market;
+  count: number;
+  instruments: Instrument[];
+}
+
+export const fetchInstruments = (market: Market) =>
+  request<InstrumentsResponse>(`/api/markets/${market}/instruments`, { auth: false });
+
+export interface CandlesResponse {
+  market: string;
+  symbol: string;
+  timeframe: string;
+  count: number;
+  source: string;
+  latest_time: number;
+  server_time: number;
+  candles: {
+    time: number;
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+    volume: number;
+  }[];
+}
+
+export const fetchCandles = (
+  market: Market,
+  symbol: string,
+  tf: Timeframe,
+  limit = 300
+) =>
+  request<CandlesResponse>(
+    `/api/markets/${market}/candles?symbol=${encodeURIComponent(symbol)}&tf=${tf}&limit=${limit}`,
+    { auth: false }
+  );
+
+export const fetchQuote = (market: Market, symbol: string) =>
+  request<Record<string, number | string | boolean>>(
+    `/api/markets/${market}/quote?symbol=${encodeURIComponent(symbol)}`,
+    { auth: false }
+  );
+
+export interface MarketStatusResponse {
+  market: string;
+  open: boolean;
+  description: string;
+  next_change_ms: number | null;
+  timestamp_ms: number;
+}
+
+export const fetchMarketStatus = (market: Market) =>
+  request<MarketStatusResponse>(`/api/markets/${market}/status`, { auth: false });
+
+// -------------------------------------------------------------- strategies
+export interface StrategiesResponse {
+  count: number;
+  categories: string[];
+  strategies: {
+    key: string;
+    name: string;
+    category: string;
+    description: string;
+    timeframes: Timeframe[];
+    default_params: Record<string, unknown>;
+  }[];
+}
+
+export const fetchStrategies = () =>
+  request<StrategiesResponse>(`/api/strategies`, { auth: false });
+
+// ---------------------------------------------------------------- analysis
+export interface AnalyzeRequest {
+  market: Market;
+  symbol: string;
+  strategy: string;
+  timeframe: Timeframe;
+  params?: Record<string, unknown>;
+  htf_timeframes?: Timeframe[];
+  existing_position?: "long" | "short" | null;
+  include_mtf?: boolean;
+  explain?: boolean;
+}
+
+export interface AnalyzeResponse {
+  signal: Signal & {
+    strategy_name: string;
+    ai_explanation?: string;
+    ai_source?: string;
+    context?: Record<string, unknown>;
+    last_price?: number | null;
+    setup_exists?: boolean;
+  };
+  timeframe_analysis: {
+    timeframe: string;
+    trend: string;
+    structure: string;
+    bias: string;
+    notes: string[];
+  }[];
+  conflicts: string[];
+  data_freshness_ms: number;
+  market_status: MarketStatusResponse | null;
+  generated_at: string;
+}
+
+export const runAnalysis = (body: AnalyzeRequest) =>
+  request<AnalyzeResponse>(`/api/analyze`, { method: "POST", body });
+
+// --------------------------------------------------------------- backtest
+export interface BacktestRequest {
+  market: Market;
+  symbol: string;
+  strategy: string;
+  timeframe: Timeframe;
+  params?: Record<string, unknown>;
+  commission_bps?: number;
+  slippage_bps?: number;
+  spread_bps?: number;
+  risk_per_trade_pct?: number;
+  starting_equity?: number;
+}
+
+export const runBacktest = (body: BacktestRequest) =>
+  request<BacktestResult>(`/api/backtest`, { method: "POST", body });
+
+// ---------------------------------------------------------- paper trading
+export const fetchPaperAccount = () =>
+  request<PaperAccount>(`/api/paper/account`);
+
+export const placePaperOrder = (body: {
+  market: Market;
+  symbol: string;
+  side: "buy" | "sell";
+  quantity?: number;
+  order_type?: "market" | "limit";
+  price?: number;
+  stop_loss?: number;
+  take_profit?: number;
+  risk_pct?: number;
+  idempotency_key?: string;
+}) => request<{ order: Record<string, unknown>; balance: number }>(`/api/paper/orders`, {
+  method: "POST",
+  body,
+});
+
+export const closePaperPosition = (id: string) =>
+  request<{ order: Record<string, unknown> }>(`/api/paper/positions/${id}/close`, {
+    method: "POST",
+  });
+
+export const fetchPaperPerformance = () =>
+  request<{
+    total_trades: number;
+    winning_trades: number;
+    losing_trades: number;
+    win_rate: number;
+    profit_factor: number;
+    net_realized: number;
+  }>(`/api/paper/performance`);
+
+export const resetPaperAccount = () =>
+  request<{ status: string; balance: number }>(`/api/paper/reset`, { method: "POST" });
+
+// ----------------------------------------------------------------- signals
+export const fetchSignals = (limit = 100) =>
+  request<{ count: number; signals: Signal[] }>(`/api/signals?limit=${limit}`);
+
+export const updateSignalStatus = (id: string, status: string) =>
+  request(`/api/signals/${id}/status?status=${status}`, { method: "POST" });
+
+export const startMonitor = (body: {
+  market: Market;
+  symbol: string;
+  strategy: string;
+  timeframe: Timeframe;
+  params?: Record<string, unknown>;
+}) =>
+  request<{ status: string; key: string }>(`/api/signals/monitor`, {
+    method: "POST",
+    body,
+  });
+
+export const stopMonitor = (key: string) =>
+  request<{ status: string }>(`/api/signals/monitor?key=${encodeURIComponent(key)}`, {
+    method: "DELETE",
+  });
+
+export const fetchMonitors = () =>
+  request<{ targets: Record<string, unknown>[] }>(`/api/signals/monitor`);
+
+// ----------------------------------------------------------- notifications
+export const fetchNotifications = (limit = 50) =>
+  request<{ count: number; notifications: Record<string, unknown>[] }>(
+    `/api/notifications?limit=${limit}`
+  );
+
+export const saveNotificationSettings = (
+  prefs: { kind: string; enabled: boolean; min_confidence?: number }[]
+) =>
+  request(`/api/notifications/settings`, { method: "POST", body: prefs });
+
+// ---------------------------------------------------------------- health
+export const fetchHealth = () =>
+  request<{ status: string; services: Record<string, string> }>(`/health`, {
+    auth: false,
+  });
+
+export const wsUrl = () =>
+  (process.env.NEXT_PUBLIC_WS_URL ?? "ws://localhost:8000") + "/ws/market";

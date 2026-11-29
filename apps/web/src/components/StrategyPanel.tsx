@@ -1,0 +1,196 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { fetchStrategies, type StrategiesResponse } from "@/lib/api";
+import type { Timeframe } from "@/lib/types";
+
+const ALL_TIMEFRAMES: Timeframe[] = ["1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "1D", "1W"];
+
+interface Props {
+  selected: string;
+  onSelect: (key: string, name: string) => void;
+  timeframe: Timeframe;
+  onTimeframeChange: (tf: Timeframe) => void;
+  customParams: Record<string, unknown>;
+  onParamsChange: (params: Record<string, unknown>) => void;
+  onAnalyze: () => void;
+  analyzing: boolean;
+  monitorActive: boolean;
+  onToggleMonitor: () => void;
+}
+
+export default function StrategyPanel({
+  selected,
+  onSelect,
+  timeframe,
+  onTimeframeChange,
+  customParams,
+  onParamsChange,
+  onAnalyze,
+  analyzing,
+  monitorActive,
+  onToggleMonitor,
+}: Props) {
+  const [data, setData] = useState<StrategiesResponse | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [category, setCategory] = useState<string>("");
+  const [showParams, setShowParams] = useState(false);
+  const [paramsText, setParamsText] = useState("");
+  const [paramsError, setParamsError] = useState<string | null>(null);
+
+  useEffect(() => {
+    fetchStrategies()
+      .then(setData)
+      .catch((e) => setError(e.message));
+  }, []);
+
+  const strategies = data?.strategies ?? [];
+  const categories = data?.categories ?? [];
+  const filtered = category ? strategies.filter((s) => s.category === category) : strategies;
+  const current = strategies.find((s) => s.key === selected);
+
+  useEffect(() => {
+    if (current?.default_params) {
+      setParamsText(JSON.stringify(current.default_params, null, 2));
+    }
+  }, [current?.key]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const applyParams = () => {
+    try {
+      const parsed = JSON.parse(paramsText || "{}");
+      onParamsChange(parsed);
+      setParamsError(null);
+      setShowParams(false);
+    } catch {
+      setParamsError("Invalid JSON — fix parameters before analyzing.");
+    }
+  };
+
+  if (error) {
+    return (
+      <div className="rounded-lg border border-bear/40 bg-panel p-4 text-sm text-bear">
+        Strategy service unavailable: {error}
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex h-full flex-col rounded-lg border border-border bg-panel">
+      <div className="border-b border-border px-4 py-3">
+        <h2 className="text-sm font-medium text-gold">Strategy Engine</h2>
+        <p className="mt-0.5 text-[11px] text-muted">
+          Select a strategy — QUONTRA investigates the chart independently.
+        </p>
+      </div>
+
+      <div className="border-b border-border px-4 py-3">
+        <label className="mb-1.5 block text-[10px] uppercase tracking-wider text-muted">
+          Strategy category
+        </label>
+        <select
+          value={category}
+          onChange={(e) => setCategory(e.target.value)}
+          className="w-full rounded border border-border bg-panel-2 px-2.5 py-2 text-sm outline-none focus:border-gold"
+        >
+          <option value="">All categories ({categories.length})</option>
+          {categories.map((c) => (
+            <option key={c} value={c}>
+              {c}
+            </option>
+          ))}
+        </select>
+
+        <label className="mb-1.5 mt-3 block text-[10px] uppercase tracking-wider text-muted">
+          Strategy
+        </label>
+        <select
+          value={selected}
+          onChange={(e) => {
+            const s = strategies.find((x) => x.key === e.target.value);
+            onSelect(e.target.value, s?.name ?? e.target.value);
+          }}
+          className="w-full rounded border border-border bg-panel-2 px-2.5 py-2 text-sm outline-none focus:border-gold"
+        >
+          {filtered.map((s) => (
+            <option key={s.key} value={s.key}>
+              {s.category} · {s.name}
+            </option>
+          ))}
+        </select>
+
+        {current && (
+          <p className="mt-2 text-[11px] leading-relaxed text-muted">
+            {current.description}
+          </p>
+        )}
+
+        <label className="mb-1.5 mt-3 block text-[10px] uppercase tracking-wider text-muted">
+          Timeframe
+        </label>
+        <div className="flex flex-wrap gap-1">
+          {ALL_TIMEFRAMES.map((tf) => (
+            <button
+              key={tf}
+              onClick={() => onTimeframeChange(tf)}
+              className={`rounded px-2 py-1 text-[11px] transition-colors ${
+                tf === timeframe
+                  ? "bg-gold text-black"
+                  : "border border-border text-muted hover:text-text"
+              }`}
+            >
+              {tf}
+            </button>
+          ))}
+        </div>
+
+        <div className="mt-3 flex gap-2">
+          <button
+            onClick={() => setShowParams((v) => !v)}
+            className="rounded border border-border px-2.5 py-1.5 text-[11px] text-muted hover:border-gold/50 hover:text-gold"
+          >
+            Parameters
+          </button>
+        </div>
+
+        {showParams && (
+          <div className="mt-2">
+            <textarea
+              value={paramsText}
+              onChange={(e) => setParamsText(e.target.value)}
+              rows={8}
+              spellCheck={false}
+              className="w-full rounded border border-border bg-panel-2 p-2 font-mono text-[11px] outline-none focus:border-gold"
+            />
+            {paramsError && <p className="mt-1 text-[11px] text-bear">{paramsError}</p>}
+            <button
+              onClick={applyParams}
+              className="mt-1.5 rounded border border-gold/50 px-2.5 py-1 text-[11px] text-gold hover:bg-gold/10"
+            >
+              Apply parameters
+            </button>
+          </div>
+        )}
+      </div>
+
+      <div className="flex flex-col gap-2 border-t border-border p-4">
+        <button
+          onClick={onAnalyze}
+          disabled={analyzing}
+          className="rounded bg-gold py-2.5 text-sm font-medium text-black transition-opacity hover:opacity-90 disabled:opacity-50"
+        >
+          {analyzing ? "Analyzing chart…" : "Run AI analysis"}
+        </button>
+        <button
+          onClick={onToggleMonitor}
+          className={`rounded border py-2 text-xs transition-colors ${
+            monitorActive
+              ? "border-bear/60 text-bear hover:bg-bear/10"
+              : "border-border text-muted hover:border-gold/50 hover:text-gold"
+          }`}
+        >
+          {monitorActive ? "■ Stop live monitoring" : "▶ Start live monitoring"}
+        </button>
+      </div>
+    </div>
+  );
+}

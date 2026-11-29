@@ -1,0 +1,175 @@
+"""API route tests: auth protection, strategies list, market data, rate limits."""
+
+import pytest
+from fastapi.testclient import TestClient
+
+import main as app_module
+from main import app
+from tests.conftest import FakeAdapter
+
+
+@pytest.fixture
+def client(monkeypatch):
+    # swap in fake adapter so no network calls are made
+    fake = FakeAdapter()
+    monkeypatch.setitem(app_module.md_service.adapters, "crypto", fake)
+    with TestClient(app, raise_server_exceptions=True) as c:
+        yield c
+
+
+def test_health_reports_service_status(client):
+    r = client.get("/health")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["status"] == "ok"
+    assert "services" in body
+    assert "hyperliquid" in body["services"]
+
+
+def test_strategies_endpoint_lists_all(client):
+    r = client.get("/api/strategies")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["count"] >= 30
+    keys = {s["key"] for s in body["strategies"]}
+    assert {"sr", "ict", "rsi", "custom", "mtf"} <= keys
+    # categories present
+    for c in ("Price Action", "Smart Money Concepts", "Indicator-Based Strategies"):
+        assert c in body["categories"]
+    # each strategy declares timeframes + description
+    for s in body["strategies"]:
+        assert s["timeframes"]
+        assert s["description"]
+
+
+def test_instruments_endpoint(client):
+    r = client.get("/api/markets/crypto/instruments")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["market"] == "crypto"
+    assert body["count"] >= 1
+    assert body["instruments"][0]["symbol"]
+
+
+def test_candles_endpoint_with_fake_adapter(client):
+    r = client.get(
+        "/api/markets/crypto/candles", params={"symbol": "TEST:AAA", "tf": "1h", "limit": 100}
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["count"] == 100
+    assert len(body["candles"]) == 100
+    c = body["candles"][0]
+    assert {"time", "open", "high", "low", "close", "volume"} <= set(c.keys())
+    # ordering ascending
+    times = [x["time"] for x in body["candles"]]
+    assert times == sorted(times)
+
+
+def test_invalid_timeframe_rejected(client):
+    r = client.get(
+        "/api/markets/crypto/candles", params={"symbol": "X", "tf": "7m"}
+    )
+    assert r.status_code == 400
+
+
+def test_quote_endpoint(client):
+    r = client.get("/api/markets/crypto/quote", params={"symbol": "TEST:AAA"})
+    assert r.status_code == 200
+    q = r.json()
+    assert q["last"] > 0
+    assert q["bid"] <= q["ask"]
+
+
+def test_analyze_requires_auth(client):
+    r = client.post(
+        "/api/analyze",
+        json={"market": "crypto", "symbol": "T", "strategy": "rsi", "timeframe": "1h"},
+    )
+    assert r.status_code == 401
+
+
+def test_backtest_requires_auth(client):
+    r = client.post(
+        "/api/backtest",
+        json={"market": "crypto", "symbol": "T", "strategy": "rsi", "timeframe": "1h"},
+    )
+    assert r.status_code == 401
+
+
+def test_paper_account_requires_auth(client):
+    assert client.get("/api/paper/account").status_code == 401
+
+
+def test_signals_require_auth(client):
+    assert client.get("/api/signals").status_code == 401
+
+
+def test_invalid_token_rejected(client, monkeypatch):
+    # point auth at a known secret so the token is parsed and judged invalid
+    from quontra_api.config import get_settings
+
+    get_settings.cache_clear()
+    monkeypatch.setenv("SUPABASE_JWT_SECRET", "test-secret-for-unit-tests")
+    get_settings.cache_clear()
+    r = client.get(
+        "/api/signals",
+        headers={"Authorization": "Bearer not.a.realtoken"},
+    )
+    assert r.status_code == 401
+    get_settings.cache_clear()
+
+
+def test_market_status_endpoint(client):
+    r = client.get("/api/markets/crypto/status")
+    assert r.status_code == 200
+    s = r.json()
+    assert s["market"] == "crypto"
+    assert "open" in s
+
+
+def test_unconfigured_india_market_is_honest(client, monkeypatch):
+    # India adapter without provider → 503 with clear message, never fake data
+    r = client.get("/api/markets/india/instruments")
+    assert r.status_code == 503
+    assert "provider" in r.json()["detail"].lower()
+
+
+def test_websocket_connects(client):
+    with client.websocket_connect("/ws/market") as ws:
+        ws.send_text('{"op":"ping"}')
+        msg = ws.receive_json()
+        assert msg["type"] == "pong"
+
+
+def test_websocket_subscribe_and_quote(client):
+    with client.websocket_connect("/ws/market") as ws:
+        ws.send_text('{"op":"subscribe","symbols":["TEST:AAA"]}')
+        # cached quote may arrive immediately; heartbeat every 15s not waited here
+        # send ping to confirm protocol alive
+        ws.send_text('{"op":"ping"}')
+        msg = ws.receive_json()
+        assert msg["type"] in ("pong", "quote", "heartbeat")
+
+
+def test_rate_limit_returns_429():
+    # separate client instance to isolate counters
+    from fastapi.testclient import TestClient
+    from main import _rate
+
+    _rate.clear()
+    fake = FakeAdapter()
+    orig = app_module.md_service.adapters.get("crypto")
+    app_module.md_service.adapters["crypto"] = fake
+    try:
+        with TestClient(app) as c:
+            status = 200
+            for _ in range(130):
+                r = c.get("/api/strategies")
+                status = r.status_code
+                if status == 429:
+                    break
+            assert status == 429, "rate limiter did not engage"
+    finally:
+        app_module.md_service.adapters["crypto"] = orig
+        _rate.clear()

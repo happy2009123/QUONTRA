@@ -1,0 +1,115 @@
+"use client";
+
+import { useState, useTransition } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { signUp } from "@/app/auth/actions";
+
+export default function RegisterPage() {
+  const router = useRouter();
+  const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
+  const [pending, startTransition] = useTransition();
+
+  function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    setError(null);
+    setSuccess(null);
+    const formData = new FormData(e.currentTarget);
+    startTransition(async () => {
+      const result = await signUp(formData);
+      if (result?.error) {
+        setError(result.error);
+      } else if (result?.success) {
+        setSuccess(result.success);
+      } else {
+        router.push("/dashboard");
+        router.refresh();
+      }
+    });
+  }
+
+  return (
+    <div className="flex min-h-full items-center justify-center px-4 py-12">
+      <div className="w-full max-w-sm animate-fade-in">
+        <Link href="/" className="mb-8 block text-center text-2xl font-semibold text-gold">
+          QUONTRA
+        </Link>
+        <div className="rounded-lg border border-border bg-panel p-6">
+          <h1 className="text-lg font-medium">Create account</h1>
+          <p className="mt-1 text-sm text-muted">Start with a free paper-trading workspace.</p>
+
+          <form onSubmit={handleSubmit} className="mt-6 space-y-4">
+            <div>
+              <label htmlFor="name" className="mb-1.5 block text-xs uppercase tracking-wide text-muted">
+                Name
+              </label>
+              <input
+                id="name"
+                name="name"
+                type="text"
+                autoComplete="name"
+                className="w-full rounded border border-border bg-panel-2 px-3 py-2.5 text-sm outline-none transition-colors focus:border-gold"
+                placeholder="Your name"
+              />
+            </div>
+            <div>
+              <label htmlFor="email" className="mb-1.5 block text-xs uppercase tracking-wide text-muted">
+                Email
+              </label>
+              <input
+                id="email"
+                name="email"
+                type="email"
+                required
+                autoComplete="email"
+                className="w-full rounded border border-border bg-panel-2 px-3 py-2.5 text-sm outline-none transition-colors focus:border-gold"
+                placeholder="you@example.com"
+              />
+            </div>
+            <div>
+              <label htmlFor="password" className="mb-1.5 block text-xs uppercase tracking-wide text-muted">
+                Password
+              </label>
+              <input
+                id="password"
+                name="password"
+                type="password"
+                required
+                minLength={8}
+                autoComplete="new-password"
+                className="w-full rounded border border-border bg-panel-2 px-3 py-2.5 text-sm outline-none transition-colors focus:border-gold"
+                placeholder="Min. 8 characters"
+              />
+            </div>
+
+            {error && (
+              <p className="rounded border border-bear/40 bg-bear/10 px-3 py-2 text-sm text-bear">
+                {error}
+              </p>
+            )}
+            {success && (
+              <p className="rounded border border-bull/40 bg-bull/10 px-3 py-2 text-sm text-bull">
+                {success}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={pending}
+              className="w-full rounded bg-gold py-2.5 text-sm font-medium text-black transition-opacity hover:opacity-90 disabled:opacity-50"
+            >
+              {pending ? "Creating…" : "Create account"}
+            </button>
+          </form>
+        </div>
+        <p className="mt-4 text-center text-sm text-muted">
+          Already registered?{" "}
+          <Link href="/login" className="text-gold hover:underline">
+            Sign in
+          </Link>
+        </p>
+      </div>
+    </div>
+  );
+}

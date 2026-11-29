@@ -1,4 +1,4 @@
-export function fmtPrice(v: number | null | undefined, symbol?: string): string {
+export function fmtPrice(v: number | null | undefined): string {
   if (v === null || v === undefined || Number.isNaN(v)) return "—";
   const abs = Math.abs(v);
   if (abs >= 10_000) return v.toLocaleString("en-US", { maximumFractionDigits: 1 });

@@ -208,10 +208,6 @@ export default function Watchlist({ market, onMarketChange, selected, onSelect }
             {filtered.map((i) => {
               const q = quotes[i.symbol];
               const active = i.symbol === selected;
-              const chg =
-                q && i.metadata?.day_volume
-                  ? null
-                  : null;
               return (
                 <tr
                   key={i.symbol}

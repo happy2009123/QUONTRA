@@ -5,19 +5,29 @@ import {
   createChart,
   CandlestickSeries,
   HistogramSeries,
-  LineSeries,
   CrosshairMode,
   ColorType,
+  LineStyle,
+  createSeriesMarkers,
   type IChartApi,
   type ISeriesApi,
   type UTCTimestamp,
   type IPriceLine,
+  type ISeriesMarkersPluginApi,
+  type SeriesMarker,
+  type Time,
 } from "lightweight-charts";
 import { fetchCandles, wsUrl, type AnalyzeResponse, type CandlesResponse } from "@/lib/api";
 import type { Market, Timeframe } from "@/lib/types";
 import { fmtTime } from "@/lib/format";
 
 const TIMEFRAMES: Timeframe[] = ["1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "1D", "1W"];
+
+function timeframeSeconds(tf: Timeframe): number {
+  return (
+    { "1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "2h": 7200, "4h": 14400, "1D": 86400, "1W": 604800 } as Record<Timeframe, number>
+  )[tf];
+}
 
 interface Props {
   market: Market;
@@ -50,6 +60,7 @@ export default function PriceChart({
   const chartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
   const volumeSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
+  const markersRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
   const priceLinesRef = useRef<IPriceLine[]>([]);
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -64,6 +75,7 @@ export default function PriceChart({
     candleCount: 0,
   });
   const [fullscreen, setFullscreen] = useState(false);
+  const lastCandleRef = useRef<{ time: number; open: number; high: number; low: number; close: number; volume?: number } | null>(null);
 
   const updateStatus = useCallback(
     (patch: Partial<ChartStatus>) => {
@@ -123,12 +135,14 @@ export default function PriceChart({
     chartRef.current = chart;
     candleSeriesRef.current = candleSeries;
     volumeSeriesRef.current = volumeSeries;
+    markersRef.current = createSeriesMarkers(candleSeries, []);
 
     return () => {
       chart.remove();
       chartRef.current = null;
       candleSeriesRef.current = null;
       volumeSeriesRef.current = null;
+      markersRef.current = null;
     };
   }, []);
 
@@ -221,7 +235,7 @@ export default function PriceChart({
               lastCandleRef.current = next;
               vs?.update({
                 time: bucket as UTCTimestamp,
-                value: prev.volume,
+                value: prev.volume ?? 0,
                 color:
                   next.close >= next.open
                     ? "rgba(22,199,132,0.35)"
@@ -291,8 +305,6 @@ export default function PriceChart({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [symbol, timeframe]);
 
-  const lastCandleRef = useRef<{ time: number; open: number; high: number; low: number; close: number; volume: number } | null>(null);
-
   // refresh lastCandleRef on load
   useEffect(() => {
     lastCandleRef.current = null;
@@ -325,12 +337,12 @@ export default function PriceChart({
       }
     }
     priceLinesRef.current = [];
-    cs.setMarkers([]);
+    markersRef.current?.setMarkers([]);
 
     const sig = analysis?.signal;
     if (!sig) return;
 
-    const mk = (price: number, title: string, color: string, style: 0 | 1 | 2 = 2) =>
+    const mk = (price: number, title: string, color: string, style: LineStyle = LineStyle.Dashed) =>
       priceLinesRef.current.push(
         cs.createPriceLine({
           price,
@@ -343,9 +355,9 @@ export default function PriceChart({
       );
 
     if (sig.direction === "BUY" || sig.direction === "SELL") {
-      if (sig.entry != null) mk(sig.entry, "ENTRY", "#d4af37", 2);
-      if (sig.stop_loss != null) mk(sig.stop_loss, "SL", "#ea3943", 3);
-      sig.targets.forEach((t, i) => mk(t, `T${i + 1}`, "#16c784", 1));
+      if (sig.entry != null) mk(sig.entry, "ENTRY", "#d4af37", LineStyle.Dashed);
+      if (sig.stop_loss != null) mk(sig.stop_loss, "SL", "#ea3943", LineStyle.LargeDashed);
+      sig.targets.forEach((t, i) => mk(t, `T${i + 1}`, "#16c784", LineStyle.Dotted));
     }
 
     const ctx = analysis?.signal.context as
@@ -356,22 +368,21 @@ export default function PriceChart({
         lv.level,
         lv.kind === "support" ? "S" : "R",
         lv.kind === "support" ? "rgba(22,199,132,0.5)" : "rgba(234,57,67,0.5)",
-        1
+        LineStyle.Dotted
       );
     });
     // FVG midlines as annotations
     ctx?.unmitigated_fvgs?.slice(0, 3).forEach((g) => {
-      mk((g.top + g.bottom) / 2, g.kind === "bullish" ? "FVG↑" : "FVG↓", "rgba(212,175,55,0.55)", 0);
+      mk(
+        (g.top + g.bottom) / 2,
+        g.kind === "bullish" ? "FVG↑" : "FVG↓",
+        "rgba(212,175,55,0.55)",
+        LineStyle.Solid
+      );
     });
 
     // entry/exit markers
-    const markers: {
-      time: UTCTimestamp;
-      position: "aboveBar" | "belowBar";
-      color: string;
-      shape: "arrowUp" | "arrowDown";
-      text?: string;
-    }[] = [];
+    const markers: SeriesMarker<Time>[] = [];
     if (sig.direction === "BUY" && sig.entry != null) {
       markers.push({
         time: Math.floor(Date.now() / 1000) - 60 as UTCTimestamp,
@@ -389,7 +400,7 @@ export default function PriceChart({
         text: "SELL",
       });
     }
-    if (markers.length) cs.setMarkers(markers);
+    if (markers.length) markersRef.current?.setMarkers(markers);
   }, [analysis]);
 
   // --------------------------------------------------------- staleness tick
@@ -398,12 +409,6 @@ export default function PriceChart({
     const t = setInterval(() => forceTick((x) => x + 1), 15_000);
     return () => clearInterval(t);
   }, []);
-
-  function timeframeSeconds(tf: Timeframe): number {
-    return (
-      { "1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "2h": 7200, "4h": 14400, "1D": 86400, "1W": 604800 } as Record<Timeframe, number>
-    )[tf];
-  }
 
   const toggleFullscreen = () => {
     const el = containerRef.current?.parentElement?.parentElement;

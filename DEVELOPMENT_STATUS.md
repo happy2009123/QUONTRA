@@ -1,0 +1,153 @@
+# QUONTRA — Development Status
+
+AI-powered multi-market trading intelligence platform.
+Last verified: full `next build` passes (exit 0), `npm run lint` passes (0 errors),
+backend `pytest tests -q` → **101 passed**.
+
+---
+
+## Phase tracker
+
+### Phase 1 — Project foundation ✅ COMPLETED
+- `apps/web/` Next.js 16.4.6 + React 19 + Tailwind CSS v4 scaffolding (`src/app`, `src/components`, `src/lib`, `src/middleware.ts`)
+- `apps/api/` FastAPI app (`main.py`) + `quontra_api` package; `apps/api/requirements.txt`
+- `packages/` reserved for shared TS packages (empty placeholders; all logic currently in backend Python)
+- Premium dark/gold theme `src/app/globals.css` (`#050505`, gold `#d4af37`, bull `#16c784`, bear `#ea3943`, panel `#0d0d0f`, `font-geist-sans/mono`, responsive)
+- Supabase integration: `src/lib/supabase.ts` (server, `@supabase/ssr`), `src/lib/supabase-browser.ts`, `src/app/auth/actions.ts` (signIn/signUp/signOut/getSession), `src/middleware.ts` (protected prefixes `/dashboard /chart /signals /backtest /paper /settings`, redirects), `(app)/layout.tsx` auth guard
+- `supabase/migrations/0001_init.sql`: `profiles`, `watchlist_items`, `saved_strategies`, `signals`, `notification_prefs`, `notification_events`, `paper_accounts`, `paper_positions`, `paper_orders`, `backtest_runs`; per-user RLS on every table; `handle_new_user` trigger
+- `.env.example` pattern (see Environment section); no secrets committed
+- App shell: responsive sidebar + mobile bottom nav (`components/nav.tsx`), root `layout.tsx`, landing `page.tsx`, `/login`, `/register`
+
+### Phase 2 — Market data ✅ COMPLETED (Hyperliquid) / 🟡 PROVIDER-GATED (India, Forex)
+- `quontra_api/marketdata/base.py` (`Candle`, `Quote`, `Instrument`, `MarketDataError`, `DataNotConfigured`, `MarketStatus`)
+- `hyperliquid.py`: REST `POST /info` `metaAndAssetCtxs`, `candleSnapshot`, `l2Book`; WS `subscribe` + reconnect; dynamic instrument discovery incl. `xyz:` namespace; no hardcoded symbol list; `XYZ100`-class instruments supported
+- `india.py` (`IndiaAdapter`): provider-gated; honest **503 `DATA_NOT_CONFIGURED`** when no `INDIA_PROVIDER`+`INDIA_API_KEY`; real candles/quotes only from a connected authorized provider; **never fabricates data**; honest `market_status` for NSE hours/weekends/holidays
+- `forex.py` (`ForexAdapter`): provider-gated same way (`FOREX_PROVIDER`+`FOREX_API_KEY`); honest freshness; sessions-aware status
+- `marketdata/__init__.py` `MarketDataService`: routing, `validate_candles` (OHLC sanity, monotonic ordering, gap/freshness reporting → `DATA_STALE`, `DATA_MISSING`, `MARKET_CLOSED` handling)
+- API routes: `GET /api/markets/{market}/instruments|status|candles|quote`, `POST /api/analyze`
+- `ws.py` `ConnectionManager` (`/ws/market`), subscribe/unsubscribe, live ticks, 15s heartbeat with `stale` flags, disconnect cleanup; upstream provider streams reconnect
+
+### Phase 3 — Charting ✅ COMPLETED
+- `components/PriceChart.tsx`: TradingView **Lightweight Charts v5** (`createChart`, `CandlestickSeries`, `HistogramSeries`, `createSeriesMarkers`, `createPriceLine`)
+- candlesticks + volume; 1m/3m/5m/15m/30m/1h/2h/4h/1D/1W; live WS updates updating current/last candle; auto-reconnect 3s; staleness watchdog + `STALE DATA` + `WS OFF`; disconnect warnings; `LIVE`/source/last-update badges; fullscreen; responsive; no signal from invalid/stale data
+- overlays: entry, stop-loss, targets (T1…), support/resistance, unmitigated FVG midlines, BUY/SELL markers
+- `fmtTime`/`fmtPrice`/`fmtPct`/`fmtCompact`/`fmtAge` (`src/lib/format.ts`)
+
+### Phase 4 — Strategies ✅ COMPLETED
+- `quontra_api/structure.py`: swings, BOS/CHOCH, market structure, support/resistance, supply/demand, FVG, order blocks, breaker blocks, liquidity sweeps, premium/discount
+- `quontra_api/indicators.py`: SMA, EMA, RSI, MACD, Bollinger, ATR, VWAP, Supertrend, Stochastic (pure functions)
+- `quontra_api/strategies/`: `base`, `price_action`, `smc`, `indicators_strat`, `specialized`, `custom`, `__init__.py` registry
+- **31 registered strategies** (`/api/strategies` → count 31); categories Price Action / Smart Money Concepts / Specialized / Indicator-based / Custom
+- Support & Resistance · Supply/Demand · Breakout · Trend Following · Market Structure · Swing · Momentum · Mean Reversion · ICT/SMC · Fair Value Gap · Order Block · Breaker Block · Liquidity Sweep · BOS · CHOCH · Displacement · Premium/Discount · CRT · Scalping · Intraday · Swing Trading · Multi-timeframe · RSI · MACD · VWAP · EMA/SMA · Bollinger Bands · ATR · Supertrend · Custom
+- `StrategyResult`, `Condition`, `Direction`, `no_trade()` with `conditions_failed` always populated
+- `GET /api/strategies`; frontend `components/StrategyPanel.tsx` (search, category filter, live conditions, JSON params, editable defaults, per-strategy timeframes, analyze button, monitor toggle)
+
+### Phase 5 — Automated analysis ✅ COMPLETED
+- `engine.py` `AnalysisEngine.analyze(...)`: validate candles → live quote freshness → indicators → market structure → run strategy → multi-timeframe (`_multi_timeframe`, `htf_timeframes`) → conflicts → confidence (0–100 from measurable conditions only) → `entry`/`stop_loss`/`targets`/`risk_reward`/`invalidation` → persist
+- `Direction = BUY | SELL | HOLD | NO TRADE`; `HOLD`/`NO TRADE` distinction; `existing_position` handling
+- **Position management** (`position_management_view`): `NO TRADE` for position-close-without-signal rules, `HOLD` vs reverse advice separated
+- `POST /api/analyze` returns `{signal, timeframe_analysis, conflicts, data_freshness_ms, market_status, generated_at}`; signal saved per-user
+- **Signal monitor** (`monitor.py` `SignalMonitor`): recalculation on fresh candles, dedupe keys, dedupe upsert, invalidation tracking, optional `persist`, `notify`; `/api/signals/monitor` start/stop, `/api/signals` history + status
+- **AI explanation** (`ai_explainer.py`): `POST /api/ai/explain`; `AI_PROVIDER` + `AI_API_KEY` optional; **deterministic template fallback** — AI only explains verified facts; a signal is produced by deterministic engine; `ai_source` reported honestly
+- `components/SignalCard.tsx`: direction badge, confidence, entry/SL/targets, R:R, reason, conditions met/failed, invalidation, timestamp, data freshness, market status, source, MTF table, conflicts, AI explanation, `NO TRADE` reasons
+
+### Phase 6 — Backtesting ✅ COMPLETED
+- `backtest.py` `BacktestEngine.run_backtest(...)`: candles from provider; no look-ahead; signal → **next-open fill**; entry/SL/TP exit evaluation on subsequent bars; conservative tie handling; **commission_bps, slippage_bps, spread_bps, risk_per_trade_pct**; starting equity; realized P&L; equity curve; drawdown/max drawdown; win rate; profit factor; avg R:R; trade list; per-timeframe `by_timeframe`; `costs_paid`
+- `POST /api/backtest`; `app/(app)/backtest/page.tsx` full UI (market/symbol/strategy/timeframe, costs, risk, equity, results stats, SVG equity curve, trades table)
+- `backtest_runs` table + persist
+
+### Phase 7 — Paper trading ✅ COMPLETED
+- `paper.py` `PaperTradingEngine`: virtual account `PAPER_STARTING_BALANCE`; virtual buy/sell; `market`/`limit` orders; `stop_loss`/`take_profit` auto-exits; **position sizing** from risk % and invalidation distance; **realistic fees** + slippage/spread applied; **idempotency keys**; unique `(user_id, idempotency_key)`; no double-counting; rejects when no valid price/market data; **FIFO**; account balance/equity; realized + unrealized P&L; order history; **reset account**; performance stats (win rate, profit factor, total/winning/losing, net realized)
+- `POST /api/paper/orders`, `POST /api/paper/positions/{id}/close`, `GET /api/paper/account|performance`, `POST /api/paper/reset`
+- `app/(app)/paper/page.tsx` full paper-trading UI
+- **No real-money execution; no silent live routing**; `notifications.push("position", ...)`
+
+### Phase 8 — AI + notifications ✅ COMPLETED
+- AI explanation engine (see Phase 5) — honesty guarantee; never invents values
+- `notifications.py` `NotificationService` + `notification_events` + `notification_prefs`
+- Notification kinds: signal, position, system, invalidation; `min_confidence`; per-user; per-kind enable
+- `GET /api/notifications`, `POST /api/notifications/settings`; `POST /api/signals/{id}/status`
+- `GET /health`: honest per-service status (no invented live connectivity)
+
+### Phase 9 — Security / testing ✅ COMPLETED
+- **Supabase JWT** auth (`auth.py` `get_current_user`, `AuthUser`, JWT secret `SUPABASE_JWT_SECRET`, service-role vs user clients `supabase_client.py`, no key leakage to frontend; backend-only provider keys)
+- **Row Level Security** on every table; per-user `user_id` filters server-side; paper idempotency unique; signal dedupe index
+- protected routes frontend (`middleware.ts`) + backend `Depends(get_current_user)`
+- **rate limiting** (`check_rate`); input validation (Pydantic `Field`, FastAPI `Query`); structured `HTTPException`; no provider keys in frontend/WS
+- `apps/api/tests/` pytest + pytest-asyncio; **101 tests**: indicators, structure, strategies, backtest, paper, engine, marketdata, api (auth, RLS-shape, WS, no-data paths, no-look-ahead, idempotency); `pytest.ini asyncio_mode=auto`
+- `next build` + `npm run lint` clean
+
+### Phase 10 — Completed output ✅ COMPLETED
+- This document; honest capability summary in README/docs; clean repo; no fake live data; no real-money execution
+- Deployment: GitHub `happy2009123/QUONTRA`, `main`, Vercel-ready (`apps/web` root dir, env vars, `next build`)
+
+---
+
+## Remaining / not-yet-enabled (honest, no faking)
+
+| Area | Status |
+|------|--------|
+| Supabase credentials | App works; auth/RLS/DB-backed features require `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_JWT_SECRET`, and applying `supabase/migrations/0001_init.sql`. Pages render without backend; live data requires backend running. |
+| India (NSE/NIFTY/BANKNIFTY) live data | **Provider-gated.** Requires authorized `INDIA_PROVIDER` + `INDIA_API_KEY`. Without it: honest 503 `DATA_NOT_CONFIGURED`, `MARKET_CLOSED`, `DATA_MISSING`, `DATA_STALE`. Never fabricated. |
+| Forex live data | **Provider-gated.** Requires `FOREX_PROVIDER` + `FOREX_API_KEY`. Same honest no-data behavior. |
+| AI provider | Optional `AI_PROVIDER` + `AI_API_KEY` + `AI_MODEL`; otherwise deterministic explanation fallback. AI never invents data or overrides signal logic. |
+| Real-money broker execution | **Not included.** Paper trading only. Real trading would require explicit authorized broker API integration + user authorization + risk controls. |
+| `middleware` → `proxy` | Next.js 16 prints a **deprecation warning** for `middleware` convention (suggests rename to `proxy`); currently still supported, build passes. Not an error. |
+| Empty `packages/*` | `packages/{indicators,market-data,strategies}` are empty scaffolding; all logic is in `apps/api`. No build impact. |
+| ESLint | 9 non-fatal warnings (`@typescript-eslint/no-unused-vars`, advisory `react-hooks/set-state-in-effect`, `react-hooks/purity`); **0 errors**. Not blocking. |
+
+---
+
+## Known limitations / non-guarantees (read carefully)
+
+- **Not financial advice.** Signals, backtests, paper results, confidence scores, AI explanations are informational/educational. Past performance ≠ future results. A deterministic rule can be wrong; markets are noisy.
+- **Not guaranteed profitability.** No claims of reliable/unproven edge; confidence is derived from measurable conditions; no fabricated numbers.
+- **No live-trading guarantees.** Data freshness, provider availability, and market closure are surfaced honestly; no signal on invalid/stale data; no execution guarantee.
+- **Crypto (Hyperliquid)** works keyless over public REST+WS. India/Forex require configured authorized providers. `XYZ100`/`xyz:` instruments come from provider metadata.
+- **AI is explanation-only**, not a signal source, and never asserts verified facts it wasn't given.
+
+---
+
+## Verified end-to-end (this session)
+
+- `npm run build` (Turbopack) in `apps/web` → exit 0; routes listed above.
+- `npm run lint` → exit 0; 0 errors.
+- `python -m pytest tests -q` in `apps/api` → **101 passed**.
+- `GET /health`, `GET /api/strategies` (count 31) verified.
+- `package-lock.json` repaired (41 broken entries); `@supabase/ssr` added; `npm install` clean.
+
+---
+
+## Environment variables
+
+**apps/web** (see `apps/web/.env.example`):
+```
+NEXT_PUBLIC_SUPABASE_URL=
+NEXT_PUBLIC_SUPABASE_ANON_KEY=
+SUPABASE_SERVICE_ROLE_KEY=
+NEXT_PUBLIC_API_URL=http://localhost:8000
+NEXT_PUBLIC_WS_URL=ws://localhost:8000/ws
+```
+
+**apps/api** (see `apps/api/.env.example` if present / `.env`):
+```
+SUPABASE_URL=
+SUPABASE_ANON_KEY=
+SUPABASE_SERVICE_ROLE_KEY=
+SUPABASE_JWT_SECRET=
+SUPABASE_DB_URL=
+HYPERLIQUID_API_URL=https://api.hyperliquid.xyz
+HYPERLIQUID_WS_URL=wss://api.hyperliquid.xyz/ws
+INDIA_PROVIDER=
+INDIA_API_KEY=
+FOREX_PROVIDER=
+FOREX_API_KEY=
+AI_PROVIDER=
+AI_API_KEY=
+AI_MODEL=
+PAPER_STARTING_BALANCE=100000
+API_HOST=127.0.0.1
+API_PORT=8000
+API_CORS_ORIGINS=http://localhost:3000
+```
+**No secrets are committed.** `.env*` are gitignored.

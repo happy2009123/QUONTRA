@@ -5,7 +5,6 @@ import SignalCard from "@/components/SignalCard";
 import {
   fetchSignals,
   runAnalysis,
-  startMonitor,
   stopMonitor,
   fetchMonitors,
   updateSignalStatus,
@@ -49,29 +48,11 @@ export default function SignalsPage() {
     return () => clearInterval(t);
   }, [load]);
 
-  const openDetail = async (s: Signal) => {
-    setSelected(s);
-    setTab("history");
-    try {
-      const result = await runAnalysis({
-        market: s.market,
-        symbol: s.symbol,
-        strategy: s.strategy_key,
-        timeframe: s.timeframe,
-        include_mtf: true,
-      });
-      setDetail(result);
-    } catch (e) {
-      setDetail(null);
-      setError(e instanceof Error ? e.message : "Re-analysis failed");
-    }
-  };
-
   const filtered = signals.filter(
     (s) =>
       !filter ||
-      s.symbol.toLowerCase().includes(filter.toLowerCase()) ||
-      s.strategy_name.toLowerCase().includes(filter.toLowerCase()) ||
+      (s.symbol ?? s.instrument).toLowerCase().includes(filter.toLowerCase()) ||
+      (s.strategy_name ?? s.strategy).toLowerCase().includes(filter.toLowerCase()) ||
       s.direction.toLowerCase() === filter.toLowerCase()
   );
 
@@ -132,9 +113,9 @@ export default function SignalsPage() {
               <span className="text-xs text-muted">
                 last signal: {m.last_direction ? String(m.last_direction) : "none"}
               </span>
-              {m.last_error && (
+              {m.last_error ? (
                 <span className="text-xs text-bear">data: {String(m.last_error)}</span>
-              )}
+              ) : null}
               <button
                 onClick={async () => {
                   await stopMonitor(String(m.key)).catch(() => undefined);
@@ -207,6 +188,27 @@ export default function SignalsPage() {
             {selected ? (
               <div className="space-y-3">
                 <div className="flex flex-wrap gap-2">
+                  <button
+                    onClick={async () => {
+                      setDetail(null);
+                      try {
+                        const result = await runAnalysis({
+                          market: selected.market,
+                          symbol: selected.symbol ?? selected.instrument,
+                          strategy: selected.strategy_key ?? selected.strategy,
+                          timeframe: selected.timeframe,
+                          include_mtf: true,
+                        });
+                        setDetail(result);
+                        setError(null);
+                      } catch (e) {
+                        setError(e instanceof Error ? e.message : "Re-analysis failed");
+                      }
+                    }}
+                    className="rounded bg-gold px-2.5 py-1 text-[11px] font-medium text-black hover:opacity-90"
+                  >
+                    re-run live analysis
+                  </button>
                   {["active", "triggered", "invalidated", "expired"].map((st) => (
                     <button
                       key={st}

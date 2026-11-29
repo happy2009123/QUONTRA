@@ -19,7 +19,6 @@ export default function ChartPage() {
   const [symbol, setSymbol] = useState("BTC");
   const [timeframe, setTimeframe] = useState<Timeframe>("1h");
   const [strategyKey, setStrategyKey] = useState("supertrend");
-  const [strategyName, setStrategyName] = useState("Supertrend");
   const [params, setParams] = useState<Record<string, unknown>>({});
   const [analysis, setAnalysis] = useState<AnalyzeResponse | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
@@ -156,10 +155,7 @@ export default function ChartPage() {
           <div className="flex h-full flex-col gap-3">
             <StrategyPanel
               selected={strategyKey}
-              onSelect={(key, name) => {
-                setStrategyKey(key);
-                setStrategyName(name);
-              }}
+              onSelect={(key) => setStrategyKey(key)}
               timeframe={timeframe}
               onTimeframeChange={setTimeframe}
               customParams={params}

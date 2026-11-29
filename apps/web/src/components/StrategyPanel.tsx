@@ -24,7 +24,6 @@ export default function StrategyPanel({
   onSelect,
   timeframe,
   onTimeframeChange,
-  customParams,
   onParamsChange,
   onAnalyze,
   analyzing,

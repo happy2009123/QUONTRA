@@ -65,6 +65,10 @@ export interface Signal {
   instrument: string;
   market: Market;
   strategy: string;
+  // history rows from the DB use different field names
+  symbol?: string;
+  strategy_key?: string;
+  strategy_name?: string;
   direction: SignalDirection;
   entry: number | null;
   stop_loss: number | null;
@@ -129,6 +133,7 @@ export interface BacktestResult {
   max_drawdown_pct: number;
   profit_factor: number;
   avg_risk_reward: number;
+  costs_paid: number;
   trades: BacktestTrade[];
   equity_curve: { time: number; equity: number }[];
   by_timeframe: Record<string, { trades: number; win_rate: number; pnl: number }>;

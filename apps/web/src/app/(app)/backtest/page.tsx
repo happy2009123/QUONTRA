@@ -1,24 +1,88 @@
 "use client";
 
-import { useState } from "react";
-import { runBacktest } from "@/lib/api";
-import { fmtPrice, fmtPct, fmtCompact } from "@/lib/format";
-import { PaperTradingEngine } from "@/api/quontra_api/paper";
-import { FakeAdapter } from "./tests/conftest";
+import { useCallback, useEffect, useState } from "react";
+import { fetchStrategies, runBacktest, type StrategiesResponse } from "@/lib/api";
+import { fmtCompact, fmtPct } from "@/lib/format";
+import { TIMEFRAMES, type BacktestResult, type Market, type Timeframe } from "@/lib/types";
+
+const SYMBOLS: Record<Market, string[]> = {
+  crypto: ["BTC", "ETH", "SOL"],
+  india: ["NIFTY", "BANKNIFTY", "RELIANCE"],
+  forex: ["EUR/USD", "GBP/USD", "USD/JPY"],
+};
+
+function StatCard({ label, value, tone }: { label: string; value: string; tone?: string }) {
+  return (
+    <div className="rounded-lg border border-border bg-panel p-3">
+      <div className="text-[10px] uppercase tracking-wider text-muted">{label}</div>
+      <div className={`mt-1 font-mono text-sm ${tone ?? ""}`}>{value}</div>
+    </div>
+  );
+}
+
+function EquityCurve({ points }: { points: { time: number; equity: number }[] }) {
+  if (points.length < 2) {
+    return (
+      <div className="flex h-40 items-center justify-center rounded-lg border border-border bg-panel text-sm text-muted">
+        Not enough data to plot
+      </div>
+    );
+  }
+  const values = points.map((p) => p.equity);
+  const max = Math.max(...values);
+  const min = Math.min(...values);
+  const range = Math.max(max - min, 1e-9);
+  const W = 600;
+  const H = 160;
+  const path = values
+    .map((v, i) => {
+      const x = (i / (values.length - 1)) * W;
+      const y = H - ((v - min) / range) * (H - 8) - 4;
+      return `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(" ");
+  const up = values[values.length - 1] >= values[0];
+  const color = up ? "#16c784" : "#ea3943";
+  return (
+    <div className="rounded-lg border border-border bg-panel p-3">
+      <div className="mb-2 flex items-center justify-between text-[10px] uppercase tracking-wider text-muted">
+        <span>Equity curve</span>
+        <span className="font-mono">
+          {fmtCompact(min)} → {fmtCompact(max)}
+        </span>
+      </div>
+      <svg viewBox={`0 0 ${W} ${H}`} className="h-40 w-full" preserveAspectRatio="none">
+        <polyline points={path.replace(/[ML]/g, " ").trim()} fill="none" stroke={color} strokeWidth={2} vectorEffect="non-scaling-stroke" />
+      </svg>
+    </div>
+  );
+}
 
 export default function BacktestPage() {
-  const [market, setMarket] = useState("crypto");
+  const [market, setMarket] = useState<Market>("crypto");
   const [symbol, setSymbol] = useState("BTC");
   const [strategy, setStrategy] = useState("supertrend");
-  const [timeframe, setTimeframe] = useState("1h");
+  const [timeframe, setTimeframe] = useState<Timeframe>("1h");
   const [commission, setCommission] = useState(5);
   const [slippage, setSlippage] = useState(2);
   const [spread, setSpread] = useState(1);
   const [riskPct, setRiskPct] = useState(1);
   const [equity, setEquity] = useState(10_000);
+  const [strategies, setStrategies] = useState<StrategiesResponse["strategies"]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState(null);
+  const [result, setResult] = useState<BacktestResult | null>(null);
+
+  useEffect(() => {
+    fetchStrategies()
+      .then((r) => setStrategies(r.strategies))
+      .catch(() => setStrategies([]));
+  }, []);
+
+  useEffect(() => {
+    const options = SYMBOLS[market];
+    if (!options.includes(symbol)) setSymbol(options[0]);
+  }, [market, symbol]);
 
   const run = useCallback(async () => {
     setLoading(true);
@@ -45,209 +109,217 @@ export default function BacktestPage() {
     }
   }, [market, symbol, strategy, timeframe, commission, slippage, spread, riskPct, equity]);
 
-  if (!result && !loading) {
-    return (
-      <div className="rounded-lg border border-border bg-panel p-6">
-        <h2 className="text-sm font-medium text-gold mb-3">Backtesting Engine</h2>
-        <p className="text-sm text-muted">
-          Run a cost-aware backtest with realistic commission, slippage and spread.
+  return (
+    <div className="space-y-4 p-4 md:p-6">
+      <div className="rounded-lg border border-border bg-panel p-4">
+        <h2 className="text-sm font-medium text-gold">Backtesting engine</h2>
+        <p className="mt-1 text-xs text-muted">
+          Cost-aware backtest with commission, slippage and spread. No look-ahead — fills on next
+          open.
         </p>
-        <div className="grid grid-cols-2 gap-3 mt-4">
-          <label className="block text-xs uppercase tracking-wider text-muted mb-1">
+
+        <div className="mt-4 grid grid-cols-2 gap-3 md:grid-cols-4">
+          <label className="block text-[10px] uppercase tracking-wider text-muted">
             Market
+            <select
+              value={market}
+              onChange={(e) => setMarket(e.target.value as Market)}
+              className="mt-1 w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm normal-case text-text outline-none focus:border-gold"
+            >
+              <option value="crypto">crypto</option>
+              <option value="india">india</option>
+              <option value="forex">forex</option>
+            </select>
           </label>
-          <select
-            value={market}
-            onChange={(e) => setMarket(e.target.value as Market)}
-            className="w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm outline-none focus:border-gold"
-          >
-            <option value="crypto">crypto</option>
-            <option value="india">india</option>
-            <option value="forex">forex</option>
-          </select>
-        </div>
-        <div className="grid grid-cols-2 gap-3 mt-4">
-          <label className="block text-xs uppercase tracking-wider text-muted mb-1">
+
+          <label className="block text-[10px] uppercase tracking-wider text-muted">
             Symbol
+            <select
+              value={symbol}
+              onChange={(e) => setSymbol(e.target.value)}
+              className="mt-1 w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm normal-case text-text outline-none focus:border-gold"
+            >
+              {SYMBOLS[market].map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+            </select>
           </label>
-          <select
-            value={symbol}
-            onChange={(e) => setSymbol(e.target.value as Market)}
-            className="w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm outline-none focus:border-gold"
-          >
-            <option value="BTC">BTC/USD</option>
-            <option value="ETH">ETH/USD</option>
-            <option value="AAPL">AAPL</option>
-          </select>
-        </div>
-        <div className="grid grid-cols-2 gap-3 mt-4">
-          <label className="block text-xs uppercase tracking-wider text-muted mb-1">
+
+          <label className="block text-[10px] uppercase tracking-wider text-muted">
             Strategy
+            <select
+              value={strategy}
+              onChange={(e) => setStrategy(e.target.value)}
+              className="mt-1 w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm normal-case text-text outline-none focus:border-gold"
+            >
+              {strategies.length === 0 && <option value={strategy}>{strategy}</option>}
+              {strategies.map((s) => (
+                <option key={s.key} value={s.key}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
           </label>
-          <select
-            value={strategy}
-            onChange={(e) => setStrategy(e.target.value)}
-            className="w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm outline-none focus:border-gold"
-          >
-            <option value="supertrend">Supertrend</option>
-            <option value="rsi">RSI</option>
-            <option value="ema">EMA</option>
-            <option value="bb">Bollinger Bands</option>
-          </select>
-        </div>
-        <div className="grid grid-cols-2 gap-3 mt-4">
-          <label className="block text-xs uppercase tracking-wider text-muted mb-1">
+
+          <label className="block text-[10px] uppercase tracking-wider text-muted">
             Timeframe
+            <select
+              value={timeframe}
+              onChange={(e) => setTimeframe(e.target.value as Timeframe)}
+              className="mt-1 w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm normal-case text-text outline-none focus:border-gold"
+            >
+              {TIMEFRAMES.map((tf) => (
+                <option key={tf} value={tf}>
+                  {tf}
+                </option>
+              ))}
+            </select>
           </label>
-          <select
-            value={timeframe}
-            onChange={(e) => setTimeframe(e.target.value as Timeframe)}
-            className="w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm outline-none focus:border-gold"
-          >
-            <option value="1h">1h</option>
-            <option value="4h">4h</option>
-            <option value="1D">1D</option>
-          </select>
-        </div>
-        <div className="grid grid-cols-2 gap-3 mt-4">
-          <label className="block text-xs uppercase tracking-wider text-muted mb-1">
+
+          <label className="block text-[10px] uppercase tracking-wider text-muted">
             Starting equity
+            <input
+              type="number"
+              value={equity}
+              onChange={(e) => setEquity(Number(e.target.value) || 10_000)}
+              className="mt-1 w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm normal-case text-text outline-none focus:border-gold"
+            />
           </label>
-          <input
-            value={equity}
-            onChange={(e) => setEquity(Number(e.target.value) || 10_000)}
-            type="number"
-            className="w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm outline-none focus:border-gold"
-          />
-        </div>
-        <div className="grid grid-cols-3 gap-2 mt-4">
-          <label className="block text-xs uppercase tracking-wider text-muted mb-1">
+
+          <label className="block text-[10px] uppercase tracking-wider text-muted">
             Commission (bps)
+            <input
+              type="number"
+              value={commission}
+              onChange={(e) => setCommission(Number(e.target.value) || 0)}
+              className="mt-1 w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm normal-case text-text outline-none focus:border-gold"
+            />
           </label>
-          <input
-            value={commission}
-            onChange={(e) => setCommission(Number(e.target.value) || 5)}
-            type="number"
-            className="w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm outline-none focus:border-gold"
-          />
-          <label className="block text-xs uppercase tracking-wider text-muted mb-1">
+
+          <label className="block text-[10px] uppercase tracking-wider text-muted">
             Slippage (bps)
+            <input
+              type="number"
+              value={slippage}
+              onChange={(e) => setSlippage(Number(e.target.value) || 0)}
+              className="mt-1 w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm normal-case text-text outline-none focus:border-gold"
+            />
           </label>
-          <input
-            value={slippage}
-            onChange={(e) => setSlippage(Number(e.target.value) || 2)}
-            type="number"
-            className="w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm outline-none focus:border-gold"
-          />
-          <label className="block text-xs uppercase tracking-wider text-muted mb-1">
-            Spread (bps)
-          </label>
-          <input
-            value={spread}
-            onChange={(e) => setSpread(Number(e.target.value) || 1)}
-            type="number"
-            className="w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm outline-none focus:border-gold"
-          />
-          <label className="block text-xs uppercase tracking-wider text-muted mb-1">
+
+          <label className="block text-[10px] uppercase tracking-wider text-muted">
             Risk % per trade
+            <input
+              type="number"
+              value={riskPct}
+              onChange={(e) => setRiskPct(Number(e.target.value) || 1)}
+              className="mt-1 w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm normal-case text-text outline-none focus:border-gold"
+            />
           </label>
-          <input
-            value={riskPct}
-            onChange={(e) => setRiskPct(Number(e.target.value) || 1)}
-            type="number"
-            className="w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm outline-none focus:border-gold"
-          />
+
+          <label className="block text-[10px] uppercase tracking-wider text-muted">
+            Spread (bps)
+            <input
+              type="number"
+              value={spread}
+              onChange={(e) => setSpread(Number(e.target.value) || 0)}
+              className="mt-1 w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm normal-case text-text outline-none focus:border-gold"
+            />
+          </label>
         </div>
-        <div className="mt-6">
+
+        <div className="mt-4 flex items-center gap-3">
           <button
             onClick={run}
             disabled={loading}
-            className="rounded bg-gold py-2.5 text-sm font-medium text-black transition-opacity hover:opacity-90 disabled:opacity-50"
+            className="rounded bg-gold px-4 py-2 text-sm font-medium text-black transition-opacity hover:opacity-90 disabled:opacity-50"
           >
             {loading ? "Running…" : "Run backtest"}
           </button>
         </div>
+
+        {error && (
+          <div className="mt-3 rounded border border-bear/40 bg-bear/10 px-3 py-2 text-sm text-bear">
+            {error}
+          </div>
+        )}
       </div>
-    );
-  }
 
-  if (result) {
-    const wins = result.winning_trades;
-    const losses = result.losing_trades;
-    const winRate = result.win_rate * 100;
-    const total = result.total_trades;
-    const netPct = result.net_pnl_pct;
-    const maxDD = result.max_drawdown_pct;
-    const pf = result.profit_factor;
-    const avgRR = result.avg_risk_reward;
-    const costs = result.costs_paid;
+      {result && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+            <StatCard label="Total trades" value={String(result.total_trades)} />
+            <StatCard
+              label="Win rate"
+              value={`${(result.win_rate * 100).toFixed(1)}%`}
+              tone={result.win_rate >= 0.5 ? "text-bull" : "text-bear"}
+            />
+            <StatCard
+              label="Net P&L"
+              value={fmtPct(result.net_pnl_pct)}
+              tone={result.net_pnl_pct >= 0 ? "text-bull" : "text-bear"}
+            />
+            <StatCard label="Profit factor" value={result.profit_factor.toFixed(2)} />
+            <StatCard
+              label="Max drawdown"
+              value={`-${result.max_drawdown_pct.toFixed(2)}%`}
+              tone="text-bear"
+            />
+            <StatCard
+              label="Trades won / lost"
+              value={`${result.winning_trades} / ${result.losing_trades}`}
+            />
+            <StatCard
+              label="Avg R:R"
+              value={result.avg_risk_reward ? result.avg_risk_reward.toFixed(2) : "—"}
+            />
+            <StatCard label="Costs paid" value={fmtCompact(result.costs_paid)} />
+          </div>
 
-    return (
-      <div className="p-6">
-        <div className="grid grid-cols-2 gap-4 mb-6">
-          <StatCard label="Total trades" value={String(result.total_trades)} />
-          <StatCard label="Win rate" value={`${winRate.toFixed(2)}%`} />
-          <StatCard label="Profit factor" value={String(pf?.toFixed(2) ?? "—")} />
-          <StatCard label="Max drawdown" value={`${maxDD?.toFixed(2)}%`} />
+          <EquityCurve points={result.equity_curve} />
+
+          <div className="rounded-lg border border-border bg-panel">
+            <div className="border-b border-border px-4 py-2 text-sm font-medium text-gold">
+              Trades ({result.trades.length})
+            </div>
+            {result.trades.length === 0 ? (
+              <div className="p-4 text-center text-sm text-muted">
+                No trades — strategy found no valid setups in this range.
+              </div>
+            ) : (
+              <div className="max-h-80 overflow-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="sticky top-0 bg-panel">
+                    <tr className="text-[10px] uppercase tracking-wider text-muted">
+                      <th className="px-4 py-2">Direction</th>
+                      <th className="px-4 py-2">Entry</th>
+                      <th className="px-4 py-2">Exit</th>
+                      <th className="px-4 py-2">P&L</th>
+                      <th className="px-4 py-2">Reason</th>
+                    </tr>
+                  </thead>
+                  <tbody className="font-mono">
+                    {result.trades.slice(0, 100).map((t, i) => (
+                      <tr key={i} className="border-t border-border/60">
+                        <td className={`px-4 py-1.5 ${t.direction === "long" ? "text-bull" : "text-bear"}`}>
+                          {t.direction.toUpperCase()}
+                        </td>
+                        <td className="px-4 py-1.5">{t.entry}</td>
+                        <td className="px-4 py-1.5">{t.exit}</td>
+                        <td className={`px-4 py-1.5 ${t.pnl >= 0 ? "text-bull" : "text-bear"}`}>
+                          {fmtPct(t.pnl_pct)}
+                        </td>
+                        <td className="px-4 py-1.5 font-sans text-muted">{t.reason}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         </div>
-        <div className="grid grid-cols-2 gap-4 mb-6">
-          <StatCard label="Net P&L" value={`${fmtPct(netPct)}`} />
-          <StatCard label="Gross costs" value={fmtCompact(costs)} />
-          <StatCard label="Avg R:R" value={avgRR ? avgRR.toFixed(2) : "—"} />
-          <StatCard label="Trades won" value={String(wins)} />
-        </div>
-
-        <h2 className="mt-4 text-sm font-medium text-gold">Equity curve</h2>
-        <div className="h-32 rounded-lg border border-border bg-panel">
-          {/* simple sparkline using canvas */}
-          <canvas
-            className="w-full h-full"
-            width={300}
-            height={32}
-            style={{ background: "#0d0d0f" }}
-          >
-            <script>
-              const ctx = this.getContext("2d");
-              const equities = [result.equity_curve.map((p) => p.equity)];
-              const maxE = Math.max(...equities.flat());
-              const minE = Math.min(...equities.flat());
-              const range = Math.max(maxE - minE, 1);
-              ctx.clearRect(0, 0, 300, 32);
-              ctx.beginPath();
-              equities[0].forEach((v, i) => {
-                const x = (i / equities[0].length) * 300;
-                const y = (1 - ((v - minE) / range)) * 32;
-                if (i === 0) ctx.moveTo(x, y);
-                else ctx.lineTo(x, y);
-              });
-              ctx.strokeStyle = "#16c784";
-              ctx.lineWidth = 2;
-              ctx.stroke();
-            </script>
-          </canvas>
-        </div>
-
-        <div className="mt-6 text-xs text-muted">
-          {" "}
-          Trades: {result.total_trades} · Won: {String(result.winning_trades)} · Lost: {String(result.losing_trades)} · {" "}
-          PnL {fmtPct(result.net_pnl_pct)} · Costs: {fmtCompact(result.costs_paid)} · {" "}
-          R:R avg {String((result.avg_risk_reward ?? "—").padEnd(4))}
-        </div>
-        <button
-          onClick={() => window.location.reload()}
-          className="mt-3 rounded bg-gold px-3 py-1.5 text-sm text-black hover:opacity-90"
-        >
-          Run again
-        </button>
-      </div>
-    );
-  }
-
-  function StatCard({ label, value }: { label: string; value: string }) {
-    return (
-      <div className="rounded-lg border border-border bg-panel p-3">
-        <div className="text-[10px] uppercase tracking-wider text-muted">{label}</div>
-        <div className="mt-1 font-mono">{value}</div>
-      </div>
-  }
+      )}
+    </div>
+  );
 }

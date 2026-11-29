@@ -2,7 +2,6 @@
 
 import { getAccessToken } from "@/lib/supabase-browser";
 import type {
-  AnalysisResult,
   BacktestResult,
   Instrument,
   Market,

@@ -1,7 +1,7 @@
 "use client";
 
 import type { AnalyzeResponse } from "@/lib/api";
-import { directionBadge, fmtAge, fmtPct, fmtPrice } from "@/lib/format";
+import { directionBadge, fmtAge, fmtPrice } from "@/lib/format";
 
 type Analysis = AnalyzeResponse;
 

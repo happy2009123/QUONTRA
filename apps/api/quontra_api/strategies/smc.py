@@ -546,7 +546,7 @@ def run_displacement(ctx: StrategyContext) -> StrategyResult:
     candles = ctx.candles
     price = ctx.price
     atr_now = _atr_now(candles)
-    if atr_now is None:
+    if atr_now is None or atr_now <= 0:
         return StrategyResult.no_trade("ATR unavailable.")
     e20 = ema(candles, 20)
     if e20[-1] is None:

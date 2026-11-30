@@ -1,7 +1,7 @@
 "use server";
 
 import { redirect } from "next/navigation";
-import { createClient } from "@/lib/supabase";
+import { createClient, supabaseConfigured } from "@/lib/supabase";
 
 export async function signIn(formData: FormData) {
   const email = String(formData.get("email") ?? "").trim();
@@ -11,15 +11,20 @@ export async function signIn(formData: FormData) {
     return { error: "Email and password are required." };
   }
 
-  const supabase = await createClient();
-  const { error } = await supabase.auth.signInWithPassword({
-    email,
-    password,
-  });
-
-  if (error) {
-    return { error: error.message };
+  if (!supabaseConfigured()) {
+    return { error: "Authentication isn't configured. Set NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY." };
   }
+
+  try {
+    const supabase = await createClient();
+    const { error } = await supabase.auth.signInWithPassword({ email, password });
+    if (error) {
+      return { error: error.message };
+    }
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : "Sign-in failed." };
+  }
+
   redirect("/dashboard");
 }
 
@@ -35,32 +40,51 @@ export async function signUp(formData: FormData) {
     return { error: "Password must be at least 8 characters." };
   }
 
-  const supabase = await createClient();
-  const { data, error } = await supabase.auth.signUp({
-    email,
-    password,
-    options: { data: { display_name: name || email.split("@")[0] } },
-  });
-
-  if (error) {
-    return { error: error.message };
+  if (!supabaseConfigured()) {
+    return { error: "Authentication isn't configured. Set NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY." };
   }
-  if (data.session) {
+
+  let session = false;
+  try {
+    const supabase = await createClient();
+    const { data, error } = await supabase.auth.signUp({
+      email,
+      password,
+      options: { data: { display_name: name || email.split("@")[0] } },
+    });
+    if (error) {
+      return { error: error.message };
+    }
+    session = Boolean(data.session);
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : "Sign-up failed." };
+  }
+
+  if (session) {
     redirect("/dashboard");
   }
   return { success: "Check your email to confirm your account." };
 }
 
 export async function signOut() {
-  const supabase = await createClient();
-  await supabase.auth.signOut();
+  try {
+    const supabase = await createClient();
+    await supabase.auth.signOut();
+  } catch {
+    // ignore — still send the user to login
+  }
   redirect("/login");
 }
 
 export async function getSession() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  return user;
+  if (!supabaseConfigured()) return null;
+  try {
+    const supabase = await createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    return user;
+  } catch {
+    return null;
+  }
 }

@@ -2,17 +2,33 @@
 
 import { createBrowserClient } from "@supabase/ssr";
 
+const FALLBACK_URL = "http://localhost:54321";
+const FALLBACK_KEY = "anon";
+
+export function supabaseConfigured(): boolean {
+  const u = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const k = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  return Boolean(u && u.trim().length > 0 && k && k.trim().length > 0);
+}
+
 export function getSupabaseBrowser() {
+  const u = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const k = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
   return createBrowserClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL ?? "",
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? ""
+    u && u.trim().length > 0 ? u : FALLBACK_URL,
+    k && k.trim().length > 0 ? k : FALLBACK_KEY
   );
 }
 
 export async function getAccessToken(): Promise<string | null> {
-  const supabase = getSupabaseBrowser();
-  const {
-    data: { session },
-  } = await supabase.auth.getSession();
-  return session?.access_token ?? null;
+  if (!supabaseConfigured()) return null;
+  try {
+    const supabase = getSupabaseBrowser();
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+    return session?.access_token ?? null;
+  } catch {
+    return null;
+  }
 }

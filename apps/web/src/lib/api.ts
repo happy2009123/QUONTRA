@@ -10,7 +10,8 @@ import type {
   Timeframe,
 } from "@/lib/types";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+const rawApiUrl = process.env.NEXT_PUBLIC_API_URL;
+const API_URL = rawApiUrl && rawApiUrl.trim().length > 0 ? rawApiUrl : "http://localhost:8000";
 
 export class ApiError extends Error {
   status: number;
@@ -265,5 +266,8 @@ export const fetchHealth = () =>
     auth: false,
   });
 
-export const wsUrl = () =>
-  (process.env.NEXT_PUBLIC_WS_URL ?? "ws://localhost:8000") + "/ws/market";
+export const wsUrl = () => {
+  const raw = process.env.NEXT_PUBLIC_WS_URL;
+  const base = raw && raw.trim().length > 0 ? raw : "ws://localhost:8000";
+  return base + "/ws/market";
+};

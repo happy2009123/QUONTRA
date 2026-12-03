@@ -32,3 +32,16 @@ export async function getAccessToken(): Promise<string | null> {
     return null;
   }
 }
+
+export async function refreshAccessToken(): Promise<string | null> {
+  if (!supabaseConfigured()) return null;
+  try {
+    const supabase = getSupabaseBrowser();
+    const {
+      data: { session },
+    } = await supabase.auth.refreshSession();
+    return session?.access_token ?? null;
+  } catch {
+    return null;
+  }
+}

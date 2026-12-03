@@ -1,6 +1,6 @@
 "use client";
 
-import { getAccessToken } from "@/lib/supabase-browser";
+import { getAccessToken, refreshAccessToken } from "@/lib/supabase-browser";
 import type {
   BacktestResult,
   Instrument,
@@ -34,20 +34,51 @@ async function request<T>(
   } = {}
 ): Promise<T> {
   const timeoutMs = options.timeoutMs ?? 30_000;
+  const method = options.method ?? "GET";
   const headers: Record<string, string> = { "Content-Type": "application/json" };
+  let bearer: string | null = null;
   if (options.auth !== false) {
-    const token = await getAccessToken();
-    if (token) headers["Authorization"] = `Bearer ${token}`;
+    bearer = await getAccessToken();
+    if (!bearer) {
+      // Session cookies can still be hydrating on first paint — one short retry
+      // avoids a false "session expired" bounce for a valid session.
+      await new Promise((r) => setTimeout(r, 350));
+      bearer = await getAccessToken();
+    }
+    if (bearer) headers["Authorization"] = `Bearer ${bearer}`;
   }
-  let res: Response;
-  try {
-    res = await fetch(`${API_URL}${path}`, {
-      method: options.method ?? "GET",
+
+  const send = () =>
+    fetch(`${API_URL}${path}`, {
+      method,
       headers,
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
       cache: "no-store",
       signal: AbortSignal.timeout(timeoutMs),
     });
+
+  let res: Response;
+  try {
+    try {
+      res = await send();
+    } catch (e) {
+      // One retry for idempotent GETs on fast failures (connection refused /
+      // reset during a cold start). Timeouts are not retried — they mean the
+      // backend is genuinely hanging.
+      const isTimeout = e instanceof DOMException && e.name === "TimeoutError";
+      if (method !== "GET" || isTimeout) throw e;
+      await new Promise((r) => setTimeout(r, 2_000));
+      res = await send();
+    }
+    // Access token may have expired mid-session: refresh once and replay
+    // instead of bouncing a still-valid user to the login page.
+    if (res.status === 401 && bearer && options.auth !== false) {
+      const fresh = await refreshAccessToken();
+      if (fresh && fresh !== bearer) {
+        headers["Authorization"] = `Bearer ${fresh}`;
+        res = await send();
+      }
+    }
   } catch (e) {
     const timedOut = e instanceof DOMException && e.name === "TimeoutError";
     const secs = Math.round(timeoutMs / 1000);
@@ -334,6 +365,7 @@ export const testNotificationChannels = () =>
 export const fetchHealth = () =>
   request<{ status: string; services: Record<string, string | number> }>(`/health`, {
     auth: false,
+    timeoutMs: 60_000,
   });
 
 export const wsUrl = () => {

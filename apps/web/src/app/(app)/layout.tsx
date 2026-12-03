@@ -42,7 +42,9 @@ export default async function AppLayout({ children }: { children: React.ReactNod
           </form>
         </header>
 
-        <main className="min-h-0 flex-1 overflow-y-auto pb-16 md:pb-0">{children}</main>
+        <main className="min-h-0 flex-1 animate-fade-in overflow-y-auto pb-16 md:pb-0">
+          {children}
+        </main>
 
         <MobileNav />
       </div>

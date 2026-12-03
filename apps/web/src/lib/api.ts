@@ -11,7 +11,10 @@ import type {
 } from "@/lib/types";
 
 const rawApiUrl = process.env.NEXT_PUBLIC_API_URL;
-const API_URL = rawApiUrl && rawApiUrl.trim().length > 0 ? rawApiUrl : "http://localhost:8000";
+const API_URL =
+  rawApiUrl && rawApiUrl.trim().length > 0
+    ? rawApiUrl.trim().replace(/\/+$/, "")
+    : "http://localhost:8000";
 
 export class ApiError extends Error {
   status: number;
@@ -37,9 +40,16 @@ async function request<T>(
       headers,
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
       cache: "no-store",
+      signal: AbortSignal.timeout(30_000),
     });
   } catch (e) {
-    throw new ApiError(0, `Backend unreachable at ${API_URL} (${e})`);
+    const timedOut = e instanceof DOMException && e.name === "TimeoutError";
+    throw new ApiError(
+      0,
+      timedOut
+        ? `Backend timed out at ${API_URL} (30s) — the server may be cold-starting. Retry in a moment.`
+        : `Backend unreachable at ${API_URL} — check NEXT_PUBLIC_API_URL (must be the https:// Render URL, no trailing path) and redeploy.`
+    );
   }
   const text = await res.text();
   let data: unknown = null;
@@ -295,6 +305,9 @@ export const fetchHealth = () =>
 
 export const wsUrl = () => {
   const raw = process.env.NEXT_PUBLIC_WS_URL;
-  const base = raw && raw.trim().length > 0 ? raw : "ws://localhost:8000";
+  const base =
+    raw && raw.trim().length > 0
+      ? raw.trim().replace(/\/+$/, "")
+      : "ws://localhost:8000";
   return base + "/ws/market";
 };

@@ -6,12 +6,12 @@ const FALLBACK_KEY = "anon";
 
 function supabaseUrl(): string {
   const v = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  return v && v.trim().length > 0 ? v : FALLBACK_URL;
+  return v && v.trim().length > 0 ? v.trim() : FALLBACK_URL;
 }
 
 function supabaseKey(): string {
   const v = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-  return v && v.trim().length > 0 ? v : FALLBACK_KEY;
+  return v && v.trim().length > 0 ? v.trim() : FALLBACK_KEY;
 }
 
 /** Whether real Supabase credentials are present. */

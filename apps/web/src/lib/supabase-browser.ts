@@ -15,8 +15,8 @@ export function getSupabaseBrowser() {
   const u = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const k = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
   return createBrowserClient(
-    u && u.trim().length > 0 ? u : FALLBACK_URL,
-    k && k.trim().length > 0 ? k : FALLBACK_KEY
+    u && u.trim().length > 0 ? u.trim() : FALLBACK_URL,
+    k && k.trim().length > 0 ? k.trim() : FALLBACK_KEY
   );
 }
 

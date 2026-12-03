@@ -18,6 +18,14 @@ export default function SignalCard({
     rsi_14?: number;
     quote?: { last?: number; spread_pct?: number; source?: string } | null;
   };
+  const rawCtx = (s.context ?? {}) as Record<string, unknown>;
+  const scalarEvidence = Object.entries(rawCtx).filter(
+    ([, v]) =>
+      typeof v === "string" || typeof v === "number" || typeof v === "boolean"
+  );
+  const listEvidence = Object.entries(rawCtx).filter(
+    ([, v]) => Array.isArray(v) && v.length > 0
+  );
 
   return (
     <div className="animate-fade-in rounded-lg border border-border bg-panel">
@@ -82,7 +90,7 @@ export default function SignalCard({
       <div className="space-y-3 px-4 py-3">
         {/* explanation */}
         <div>
-          <SectionTitle>Setup explanation</SectionTitle>
+          <SectionTitle>Why this signal</SectionTitle>
           <p className="mt-1 text-sm leading-relaxed text-text/90">
             {s.ai_explanation || s.explanation}
           </p>
@@ -92,6 +100,40 @@ export default function SignalCard({
             </p>
           )}
         </div>
+
+        {/* strategy evidence from the live chart context */}
+        {(scalarEvidence.length > 0 || listEvidence.length > 0) && (
+          <div>
+            <SectionTitle>Strategy evidence (live chart context)</SectionTitle>
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              {scalarEvidence
+                .filter(([k]) => k !== "quote")
+                .map(([k, v]) => (
+                  <span
+                    key={k}
+                    className="rounded border border-border bg-panel-2 px-2 py-0.5 font-mono text-[11px] text-text/90"
+                    title={k}
+                  >
+                    <span className="text-muted">{k}: </span>
+                    {typeof v === "number"
+                      ? Number.isInteger(v)
+                        ? v
+                        : v.toFixed(Math.abs(v) < 1 ? 6 : 4)
+                      : String(v)}
+                  </span>
+                ))}
+              {listEvidence.map(([k, v]) => (
+                <span
+                  key={k}
+                  className="rounded border border-gold/30 bg-gold/5 px-2 py-0.5 font-mono text-[11px] text-gold/90"
+                  title={(v as unknown[]).map((x) => JSON.stringify(x)).join("\n")}
+                >
+                  {k}: {(v as unknown[]).length} found
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* conditions */}
         {(s.conditions_met.length > 0 || s.conditions_failed.length > 0) && (

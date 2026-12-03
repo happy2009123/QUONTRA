@@ -13,6 +13,7 @@ function LoginForm() {
   const [resetMsg, setResetMsg] = useState<{ text: string; isError: boolean } | null>(null);
   const [pending, startTransition] = useTransition();
   const next = searchParams.get("next") ?? "/dashboard";
+  const reason = searchParams.get("reason");
 
   function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -52,6 +53,12 @@ function LoginForm() {
         <div className="rounded-lg border border-border bg-panel p-6">
           <h1 className="text-lg font-medium">Sign in</h1>
           <p className="mt-1 text-sm text-muted">Access your trading intelligence workspace.</p>
+
+          {reason && (
+            <p className="mt-4 rounded border border-bear/40 bg-bear/10 px-3 py-2 text-xs text-bear">
+              Session rejected by the backend: {reason}
+            </p>
+          )}
 
           <form onSubmit={handleSubmit} className="mt-6 space-y-4">
             <input type="hidden" name="next" value={next} />

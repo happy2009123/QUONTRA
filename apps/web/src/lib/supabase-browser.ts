@@ -45,3 +45,12 @@ export async function refreshAccessToken(): Promise<string | null> {
     return null;
   }
 }
+
+export async function clearSession(): Promise<void> {
+  if (!supabaseConfigured()) return;
+  try {
+    await getSupabaseBrowser().auth.signOut({ scope: "local" });
+  } catch {
+    // best-effort cleanup — cookies may already be gone
+  }
+}

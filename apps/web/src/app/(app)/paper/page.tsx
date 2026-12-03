@@ -8,7 +8,7 @@ import {
   placePaperOrder,
   resetPaperAccount,
 } from "@/lib/api";
-import { fmtPct, fmtPrice, fmtTime } from "@/lib/format";
+import { fmtPrice, fmtTime } from "@/lib/format";
 import type { Market, PaperAccount } from "@/lib/types";
 
 type Performance = {
@@ -22,7 +22,7 @@ type Performance = {
 
 const SYMBOLS: Record<Market, string[]> = {
   crypto: ["BTC", "ETH", "SOL"],
-  india: ["NIFTY", "BANKNIFTY", "RELIANCE"],
+  india: ["NIFTY50", "BANKNIFTY", "SENSEX"],
   forex: ["EUR/USD", "GBP/USD", "USD/JPY"],
 };
 
@@ -35,10 +35,14 @@ export default function PaperTradingPage() {
 
   const [market, setMarket] = useState<Market>("crypto");
   const [symbol, setSymbol] = useState("BTC");
-  const [quantity, setQuantity] = useState(0.01);
+  const [qtyRaw, setQtyRaw] = useState("0.01");
   const [riskPct, setRiskPct] = useState(1);
   const [stopLoss, setStopLoss] = useState("");
   const [takeProfit, setTakeProfit] = useState("");
+
+  const qty = qtyRaw.trim() === "" ? undefined : Number(qtyRaw);
+  const quantity =
+    qty !== undefined && Number.isFinite(qty) && qty > 0 ? qty : undefined;
 
   const refresh = useCallback(async () => {
     try {
@@ -110,6 +114,8 @@ export default function PaperTradingPage() {
   );
 
   const reset = useCallback(async () => {
+    if (!window.confirm("Reset your paper account? All positions and orders will be deleted."))
+      return;
     setBusy(true);
     setError(null);
     try {
@@ -195,7 +201,7 @@ export default function PaperTradingPage() {
               <div className="text-[10px] uppercase tracking-wider text-muted">Win rate</div>
               <div className="font-mono">
                 {performance.win_rate !== undefined
-                  ? fmtPct(performance.win_rate * 100, 1)
+                  ? `${(performance.win_rate * 100).toFixed(1)}%`
                   : "—"}
               </div>
             </div>
@@ -318,8 +324,8 @@ export default function PaperTradingPage() {
                   type="number"
                   min="0.0001"
                   step="0.0001"
-                  value={quantity}
-                  onChange={(e) => setQuantity(Number(e.target.value) || 0)}
+                  value={qtyRaw}
+                  onChange={(e) => setQtyRaw(e.target.value)}
                   className="mt-1 w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm normal-case text-text outline-none focus:border-gold"
                 />
               </label>
@@ -355,17 +361,22 @@ export default function PaperTradingPage() {
                 />
               </label>
             </div>
+            {quantity === undefined && !stopLoss && (
+              <p className="text-[10px] uppercase tracking-wider text-muted">
+                Enter a quantity or a stop loss to place an order
+              </p>
+            )}
             <div className="flex gap-2">
               <button
                 onClick={() => submitOrder("buy")}
-                disabled={busy}
+                disabled={busy || (quantity === undefined && !stopLoss)}
                 className="flex-1 rounded bg-bull px-3 py-2 text-sm font-medium text-black hover:opacity-90 disabled:opacity-50"
               >
                 Buy / Long
               </button>
               <button
                 onClick={() => submitOrder("sell")}
-                disabled={busy}
+                disabled={busy || (quantity === undefined && !stopLoss)}
                 className="flex-1 rounded bg-bear px-3 py-2 text-sm font-medium text-black hover:opacity-90 disabled:opacity-50"
               >
                 Sell / Short

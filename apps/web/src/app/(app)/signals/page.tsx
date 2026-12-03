@@ -118,8 +118,12 @@ export default function SignalsPage() {
               ) : null}
               <button
                 onClick={async () => {
-                  await stopMonitor(String(m.key)).catch(() => undefined);
-                  load();
+                  try {
+                    await stopMonitor(String(m.key));
+                    load();
+                  } catch (e) {
+                    setError(e instanceof Error ? e.message : "Failed to stop monitor");
+                  }
                 }}
                 className="ml-auto rounded border border-bear/50 px-2.5 py-1 text-[11px] text-bear hover:bg-bear/10"
               >
@@ -213,9 +217,13 @@ export default function SignalsPage() {
                     <button
                       key={st}
                       onClick={async () => {
-                        await updateSignalStatus(selected.id, st).catch(() => undefined);
-                        setSelected({ ...selected, status: st as Signal["status"] });
-                        load();
+                        try {
+                          await updateSignalStatus(selected.id, st);
+                          setSelected({ ...selected, status: st as Signal["status"] });
+                          load();
+                        } catch (e) {
+                          setError(e instanceof Error ? e.message : "Failed to update status");
+                        }
                       }}
                       className={`rounded border px-2.5 py-1 text-[11px] ${
                         selected.status === st

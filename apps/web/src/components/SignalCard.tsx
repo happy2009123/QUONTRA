@@ -199,8 +199,11 @@ export default function SignalCard({
           <span>data age: {fmtAge(analysis.data_freshness_ms)}</span>
           <span>
             market:{" "}
-            {analysis.market_status?.description ?? "—"}
-            {analysis.market_status?.open ? "" : " (closed)"}
+            {analysis.market_status
+              ? `${analysis.market_status.description}${
+                  analysis.market_status.open ? "" : " (closed)"
+                }`
+              : s.market}
           </span>
           <span>trend: {ctx.trend ?? "—"}</span>
           {ctx.rsi_14 != null && <span>RSI14: {ctx.rsi_14.toFixed(1)}</span>}

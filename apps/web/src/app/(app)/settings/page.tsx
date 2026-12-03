@@ -14,7 +14,8 @@ type Prefs = {
 };
 
 export default function SettingsPage() {
-  const [health, setHealth] = useState<Record<string, string> | null>(null);
+  const [health, setHealth] = useState<Record<string, string | number> | null>(null);
+  const [healthLoading, setHealthLoading] = useState(true);
   const [notificationCount, setNotificationCount] = useState<number | null>(null);
   const [prefs, setPrefs] = useState<Prefs>({
     kind: "signal",
@@ -28,7 +29,8 @@ export default function SettingsPage() {
   useEffect(() => {
     fetchHealth()
       .then((h) => setHealth(h.services))
-      .catch(() => setHealth(null));
+      .catch(() => setHealth(null))
+      .finally(() => setHealthLoading(false));
     fetchNotifications(5)
       .then((n) => setNotificationCount(n.count))
       .catch(() => setNotificationCount(null));
@@ -65,11 +67,14 @@ export default function SettingsPage() {
 
       <div className="rounded-lg border border-border bg-panel p-4">
         <h2 className="text-sm font-medium text-gold">System status</h2>
-        {health ? (
+        {healthLoading ? (
+          <div className="mt-3 text-sm text-muted">Loading status…</div>
+        ) : health ? (
           <div className="mt-3 grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
             {Object.entries(health).map(([k, v]) => {
-              const ok = /ok|ready|live|rest-only/i.test(v);
-              const bad = /error|not configured|unavailable/i.test(v);
+              const sv = String(v);
+              const ok = /ok|ready|live|rest-only/i.test(sv);
+              const bad = /error|not configured|unavailable/i.test(sv);
               return (
                 <div
                   key={k}
@@ -83,7 +88,7 @@ export default function SettingsPage() {
                       bad ? "text-bear" : ok ? "text-bull" : "text-gold"
                     }
                   >
-                    {v}
+                    {sv}
                   </span>
                 </div>
               );
@@ -101,7 +106,9 @@ export default function SettingsPage() {
         <p className="mt-1 text-xs text-muted">
           Choose which events notify you and the minimum confidence required.
           {notificationCount !== null &&
-            ` You have ${notificationCount} notification${notificationCount === 1 ? "" : "s"}.`}
+            ` You have ${notificationCount >= 5 ? "5+" : notificationCount} notification${
+              notificationCount === 1 ? "" : "s"
+            }.`}
         </p>
 
         <form
@@ -116,7 +123,10 @@ export default function SettingsPage() {
               Notification type
               <select
                 value={prefs.kind}
-                onChange={(e) => setPrefs({ ...prefs, kind: e.target.value })}
+                onChange={(e) => {
+                  setSaved(false);
+                  setPrefs({ ...prefs, kind: e.target.value });
+                }}
                 className="mt-1 w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm normal-case text-text outline-none focus:border-gold"
               >
                 <option value="signal">Signal</option>
@@ -132,15 +142,16 @@ export default function SettingsPage() {
                 min="0"
                 max="100"
                 value={prefs.min_confidence}
-                onChange={(e) =>
+                onChange={(e) => {
+                  setSaved(false);
                   setPrefs({
                     ...prefs,
                     min_confidence: Math.max(
                       0,
                       Math.min(100, Number(e.target.value) || 0)
                     ),
-                  })
-                }
+                  });
+                }}
                 className="mt-1 w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm normal-case text-text outline-none focus:border-gold"
               />
             </label>
@@ -150,9 +161,10 @@ export default function SettingsPage() {
                 <input
                   type="checkbox"
                   checked={prefs.enabled}
-                  onChange={(e) =>
-                    setPrefs({ ...prefs, enabled: e.target.checked })
-                  }
+                  onChange={(e) => {
+                    setSaved(false);
+                    setPrefs({ ...prefs, enabled: e.target.checked });
+                  }}
                   className="h-4 w-4 accent-[#d4af37]"
                 />
                 Enabled

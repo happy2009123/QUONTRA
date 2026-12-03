@@ -82,8 +82,40 @@ async def persist_signal(signal: dict[str, Any]) -> None:
     await db.upsert("signals", row, on_conflict="id")
 
 
-async def notify(kind: str, title: str, payload: dict[str, Any]) -> None:
-    await notifications.push(kind, title, payload)
+async def notify(
+    kind: str, title: str, payload: dict[str, Any], user_id: str | None = None
+) -> None:
+    await notifications.push(kind, title, payload, user_id=user_id)
+    if user_id and db.configured:
+        try:
+            await db.insert(
+                "notification_events",
+                {
+                    "id": str(uuid.uuid4()),
+                    "user_id": user_id,
+                    "kind": kind,
+                    "title": title,
+                    "body": str(payload)[:500],
+                },
+            )
+        except Exception:
+            pass
+
+
+# PostgREST rejects unknown columns — only send real table columns.
+_ORDER_COLS = (
+    "id", "user_id", "idempotency_key", "market", "symbol", "side", "type",
+    "quantity", "price", "status", "reason", "created_at",
+)
+_POSITION_COLS = (
+    "id", "user_id", "market", "symbol", "side", "quantity", "entry_price",
+    "stop_loss", "take_profit", "opened_at", "closed_at", "exit_price",
+    "realized_pnl",
+)
+
+
+def _pick(row: dict[str, Any], cols: tuple[str, ...]) -> dict[str, Any]:
+    return {k: row[k] for k in cols if k in row}
 
 
 monitor = SignalMonitor(engine, persist=persist_signal, notify=notify)
@@ -509,7 +541,7 @@ async def paper_order(
         raise HTTPException(status_code=400, detail=str(exc))
 
     try:
-        await db.insert("paper_orders", order)
+        await db.insert("paper_orders", _pick(order, _ORDER_COLS))
         await db.update(
             "paper_accounts",
             {"user_id": f"eq.{user.id}"},
@@ -519,13 +551,15 @@ async def paper_order(
         for p in new_positions:
             if p.get("id"):
                 try:
-                    await db.upsert("paper_positions", p, on_conflict="id")
+                    await db.upsert(
+                        "paper_positions", _pick(p, _POSITION_COLS), on_conflict="id"
+                    )
                 except Exception:
                     pass
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"persistence failed: {exc}")
 
-    await notify("position", f"Paper {body.side} filled: {body.symbol}", order)
+    await notify("position", f"Paper {body.side} filled: {body.symbol}", order, user.id)
     return {"order": order, "account_balance": new_acct["balance"]}
 
 
@@ -560,7 +594,7 @@ async def close_position(
     new_acct, new_positions = paper_engine.apply_fill(
         account=acct, order=order, positions=[pos]
     )
-    await db.insert("paper_orders", order)
+    await db.insert("paper_orders", _pick(order, _ORDER_COLS))
     await db.update(
         "paper_accounts",
         {"user_id": f"eq.{user.id}"},
@@ -576,7 +610,7 @@ async def close_position(
             "realized_pnl": new_acct["realized_pnl"],
         },
     )
-    await notify("position", f"Paper position closed: {pos['symbol']}", order)
+    await notify("position", f"Paper position closed: {pos['symbol']}", order, user.id)
     return {"order": order, "account_balance": new_acct["balance"]}
 
 

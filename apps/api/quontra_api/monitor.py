@@ -150,6 +150,7 @@ class SignalMonitor:
                         "targets": signal.get("targets"),
                         "confidence": signal.get("confidence"),
                     },
+                    getattr(t, "user_id", None),
                 )
             return
 

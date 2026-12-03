@@ -2,12 +2,12 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { fetchStrategies, runBacktest, type StrategiesResponse } from "@/lib/api";
-import { fmtCompact, fmtPct } from "@/lib/format";
+import { fmtCompact, fmtPct, fmtPrice } from "@/lib/format";
 import { TIMEFRAMES, type BacktestResult, type Market, type Timeframe } from "@/lib/types";
 
 const SYMBOLS: Record<Market, string[]> = {
   crypto: ["BTC", "ETH", "SOL"],
-  india: ["NIFTY", "BANKNIFTY", "RELIANCE"],
+  india: ["NIFTY50", "BANKNIFTY", "SENSEX"],
   forex: ["EUR/USD", "GBP/USD", "USD/JPY"],
 };
 
@@ -69,20 +69,38 @@ export default function BacktestPage() {
   const [riskPct, setRiskPct] = useState(1);
   const [equity, setEquity] = useState(10_000);
   const [strategies, setStrategies] = useState<StrategiesResponse["strategies"]>([]);
+  const [strategiesLoading, setStrategiesLoading] = useState(true);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<BacktestResult | null>(null);
 
   useEffect(() => {
     fetchStrategies()
-      .then((r) => setStrategies(r.strategies))
-      .catch(() => setStrategies([]));
+      .then((r) => {
+        setStrategies(r.strategies);
+        setStrategiesLoading(false);
+      })
+      .catch((e) => {
+        setStrategies([]);
+        setStrategiesLoading(false);
+        setError(e instanceof Error ? e.message : "Failed to load strategies");
+      });
   }, []);
 
   useEffect(() => {
     const options = SYMBOLS[market];
     if (!options.includes(symbol)) setSymbol(options[0]);
   }, [market, symbol]);
+
+  const strategyDef = strategies.find((s) => s.key === strategy);
+  const allowedTimeframes =
+    strategyDef && strategyDef.timeframes.length > 0 ? strategyDef.timeframes : TIMEFRAMES;
+
+  useEffect(() => {
+    const def = strategies.find((s) => s.key === strategy);
+    if (!def || def.timeframes.length === 0) return;
+    if (!def.timeframes.includes(timeframe)) setTimeframe(def.timeframes[0]);
+  }, [strategies, strategy, timeframe]);
 
   const run = useCallback(async () => {
     setLoading(true);
@@ -154,7 +172,10 @@ export default function BacktestPage() {
               onChange={(e) => setStrategy(e.target.value)}
               className="mt-1 w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm normal-case text-text outline-none focus:border-gold"
             >
-              {strategies.length === 0 && <option value={strategy}>{strategy}</option>}
+              {strategiesLoading && <option value={strategy}>Loading strategies…</option>}
+              {!strategiesLoading && strategies.length === 0 && (
+                <option value={strategy}>{strategyDef?.name ?? strategy}</option>
+              )}
               {strategies.map((s) => (
                 <option key={s.key} value={s.key}>
                   {s.name}
@@ -170,7 +191,7 @@ export default function BacktestPage() {
               onChange={(e) => setTimeframe(e.target.value as Timeframe)}
               className="mt-1 w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm normal-case text-text outline-none focus:border-gold"
             >
-              {TIMEFRAMES.map((tf) => (
+              {allowedTimeframes.map((tf) => (
                 <option key={tf} value={tf}>
                   {tf}
                 </option>
@@ -232,11 +253,12 @@ export default function BacktestPage() {
         <div className="mt-4 flex items-center gap-3">
           <button
             onClick={run}
-            disabled={loading}
+            disabled={loading || strategiesLoading || !symbol}
             className="rounded bg-gold px-4 py-2 text-sm font-medium text-black transition-opacity hover:opacity-90 disabled:opacity-50"
           >
             {loading ? "Running…" : "Run backtest"}
           </button>
+          {!symbol && <span className="text-xs text-muted">Select a symbol to run a backtest</span>}
         </div>
 
         {error && (
@@ -260,7 +282,10 @@ export default function BacktestPage() {
               value={fmtPct(result.net_pnl_pct)}
               tone={result.net_pnl_pct >= 0 ? "text-bull" : "text-bear"}
             />
-            <StatCard label="Profit factor" value={result.profit_factor.toFixed(2)} />
+            <StatCard
+              label="Profit factor"
+              value={result.profit_factor >= 999 ? "∞" : result.profit_factor.toFixed(2)}
+            />
             <StatCard
               label="Max drawdown"
               value={`-${result.max_drawdown_pct.toFixed(2)}%`}
@@ -305,16 +330,21 @@ export default function BacktestPage() {
                         <td className={`px-4 py-1.5 ${t.direction === "long" ? "text-bull" : "text-bear"}`}>
                           {t.direction.toUpperCase()}
                         </td>
-                        <td className="px-4 py-1.5">{t.entry}</td>
-                        <td className="px-4 py-1.5">{t.exit}</td>
+                        <td className="px-4 py-1.5">{fmtPrice(t.entry)}</td>
+                        <td className="px-4 py-1.5">{fmtPrice(t.exit)}</td>
                         <td className={`px-4 py-1.5 ${t.pnl >= 0 ? "text-bull" : "text-bear"}`}>
-                          {fmtPct(t.pnl_pct)}
+                          {fmtPct(t.pnl_pct * 100)}
                         </td>
                         <td className="px-4 py-1.5 font-sans text-muted">{t.reason}</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
+              </div>
+            )}
+            {result.trades.length > 100 && (
+              <div className="border-t border-border px-4 py-2 text-xs text-muted">
+                Showing 100 of {result.trades.length} trades
               </div>
             )}
           </div>

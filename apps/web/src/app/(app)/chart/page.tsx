@@ -26,20 +26,35 @@ export default function ChartPage() {
   const [monitorKey, setMonitorKey] = useState<string | null>(null);
   const [chartStatus, setChartStatus] = useState<ChartStatus | null>(null);
 
-  // restore monitor state
+  // keep monitor state in sync with the selected market/symbol/strategy/timeframe
+  const syncMonitor = useCallback(async () => {
+    try {
+      const r = await fetchMonitors();
+      const t = r.targets.find(
+        (x) =>
+          x.market === market &&
+          x.symbol === symbol &&
+          x.strategy === strategyKey &&
+          x.timeframe === timeframe
+      );
+      setMonitorKey(t && typeof t.key === "string" ? t.key : null);
+    } catch {
+      /* monitor list unavailable — leave state as-is */
+    }
+  }, [market, symbol, strategyKey, timeframe]);
+
   useEffect(() => {
-    fetchMonitors()
-      .then((r) => {
-        const t = r.targets.find(
-          (x) => x.symbol === symbol && x.strategy === strategyKey && x.timeframe === timeframe
-        );
-        if (t && typeof t.key === "string") setMonitorKey(t.key);
-      })
-      .catch(() => undefined);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    syncMonitor();
+  }, [syncMonitor]);
+
+  // combo changed → stop the old monitor so no orphans keep running
+  const stopCurrentMonitor = useCallback(() => {
+    if (monitorKey) stopMonitor(monitorKey).catch(() => undefined);
+    setMonitorKey(null);
+  }, [monitorKey]);
 
   const analyze = useCallback(async () => {
+    if (!symbol) return;
     setAnalyzing(true);
     setError(null);
     try {
@@ -86,10 +101,39 @@ export default function ChartPage() {
   }, [monitorKey, market, symbol, strategyKey, timeframe, params]);
 
   const onMarketChange = (m: Market) => {
+    stopCurrentMonitor();
     setMarket(m);
     setSymbol("");
     setAnalysis(null);
-    setMonitorKey(null);
+    setError(null);
+    setParams({});
+  };
+
+  const onSelectSymbol = (s: string) => {
+    stopCurrentMonitor();
+    setSymbol(s);
+    setAnalysis(null);
+    setError(null);
+    setParams({});
+  };
+
+  const onSelectStrategy = (key: string) => {
+    if (key !== strategyKey) {
+      stopCurrentMonitor();
+      setParams({}); // never send the previous strategy's params
+      setAnalysis(null);
+      setError(null);
+    }
+    setStrategyKey(key);
+  };
+
+  const onSelectTimeframe = (tf: Timeframe) => {
+    if (tf !== timeframe) {
+      stopCurrentMonitor();
+      setAnalysis(null);
+      setError(null);
+    }
+    setTimeframe(tf);
   };
 
   return (
@@ -101,10 +145,7 @@ export default function ChartPage() {
             market={market}
             onMarketChange={onMarketChange}
             selected={symbol}
-            onSelect={(s) => {
-              setSymbol(s);
-              setMonitorKey(null);
-            }}
+            onSelect={onSelectSymbol}
           />
         </div>
       </div>
@@ -117,7 +158,7 @@ export default function ChartPage() {
               market={market}
               symbol={symbol}
               timeframe={timeframe}
-              onTimeframeChange={setTimeframe}
+              onTimeframeChange={onSelectTimeframe}
               analysis={analysis}
               onStatusChange={setChartStatus}
             />
@@ -155,13 +196,14 @@ export default function ChartPage() {
           <div className="flex h-full flex-col gap-3">
             <StrategyPanel
               selected={strategyKey}
-              onSelect={(key) => setStrategyKey(key)}
+              onSelect={onSelectStrategy}
               timeframe={timeframe}
-              onTimeframeChange={setTimeframe}
+              onTimeframeChange={onSelectTimeframe}
               customParams={params}
               onParamsChange={setParams}
               onAnalyze={analyze}
               analyzing={analyzing}
+              canRun={Boolean(symbol)}
               monitorActive={monitorKey !== null}
               onToggleMonitor={toggleMonitor}
             />

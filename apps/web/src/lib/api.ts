@@ -49,9 +49,36 @@ async function request<T>(
     data = { detail: text };
   }
   if (!res.ok) {
-    const detail =
-      (data as { detail?: string })?.detail ?? `Request failed (${res.status})`;
-    throw new ApiError(res.status, typeof detail === "string" ? detail : JSON.stringify(detail));
+    // Session gone: bounce to sign-in once (login page itself never calls authed endpoints).
+    if (
+      res.status === 401 &&
+      typeof window !== "undefined" &&
+      !window.location.pathname.startsWith("/login")
+    ) {
+      const next = encodeURIComponent(
+        window.location.pathname + window.location.search
+      );
+      window.location.assign(`/login?next=${next}`);
+      throw new ApiError(401, "Session expired — redirecting to sign-in…");
+    }
+    const raw = (data as { detail?: unknown })?.detail;
+    let detail: string;
+    if (typeof raw === "string") {
+      detail = raw;
+    } else if (Array.isArray(raw)) {
+      detail = raw
+        .map((d: { msg?: string; loc?: unknown[] }) =>
+          typeof d?.msg === "string"
+            ? `${(d.loc ?? []).slice(1).join(".")}: ${d.msg}`
+            : JSON.stringify(d)
+        )
+        .join("; ");
+    } else if (raw !== undefined && raw !== null) {
+      detail = JSON.stringify(raw);
+    } else {
+      detail = `Request failed (${res.status})`;
+    }
+    throw new ApiError(res.status, detail);
   }
   return data as T;
 }
@@ -72,7 +99,7 @@ export interface CandlesResponse {
   timeframe: string;
   count: number;
   source: string;
-  latest_time: number;
+  latest_time: number | null;
   server_time: number;
   candles: {
     time: number;
@@ -199,7 +226,7 @@ export const placePaperOrder = (body: {
   take_profit?: number;
   risk_pct?: number;
   idempotency_key?: string;
-}) => request<{ order: Record<string, unknown>; balance: number }>(`/api/paper/orders`, {
+}) => request<{ order: Record<string, unknown>; account_balance: number }>(`/api/paper/orders`, {
   method: "POST",
   body,
 });
@@ -262,7 +289,7 @@ export const saveNotificationSettings = (
 
 // ---------------------------------------------------------------- health
 export const fetchHealth = () =>
-  request<{ status: string; services: Record<string, string> }>(`/health`, {
+  request<{ status: string; services: Record<string, string | number> }>(`/health`, {
     auth: false,
   });
 

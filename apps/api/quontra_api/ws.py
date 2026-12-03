@@ -20,11 +20,11 @@ class ConnectionManager:
         self.last_quote: dict[str, Quote] = {}
         self._subscribed_upstream: set[str] = set()
 
-    async def connect(self, ws: WebSocket, symbols: list[str]) -> None:
+    async def connect(self, ws: WebSocket, symbols: list[str], market: str | None = None) -> None:
         await ws.accept()
         for s in symbols:
             self.active.setdefault(s, set()).add(ws)
-            self._ensure_upstream(s)
+            await self._ensure_upstream(s, market)
             # send cached quote immediately if fresh
             q = self.last_quote.get(s)
             if q:
@@ -41,13 +41,17 @@ class ConnectionManager:
                 if not self.active[s]:
                     del self.active[s]
 
-    def _ensure_upstream(self, symbol: str) -> None:
+    async def _ensure_upstream(self, symbol: str, market: str | None = None) -> None:
         if symbol in self._subscribed_upstream:
             return
-        adapter = self.md.adapter(Market.CRYPTO)
+        self._subscribed_upstream.add(symbol)
+        try:
+            m = Market(market) if market else Market.CRYPTO
+        except ValueError:
+            m = Market.CRYPTO
+        adapter = self.md.adapter(m)
         if not hasattr(adapter, "subscribe"):
             return
-        self._subscribed_upstream.add(symbol)
 
         def on_quote(q: Quote) -> None:
             # called from adapter's WS task; schedule fan-out on the loop
@@ -81,7 +85,9 @@ class ConnectionManager:
                     "type": "heartbeat",
                     "symbol": symbol,
                     "last_quote_age_ms": age_ms,
-                    "stale": age_ms is None or age_ms > 30_000,
+                    # age unknown = no live upstream for this symbol (REST-only
+                    # markets) — freshness there is governed by REST fetches.
+                    "stale": age_ms is not None and age_ms > 30_000,
                 }
             )
             for ws in list(sockets):
@@ -104,7 +110,10 @@ class ConnectionManager:
                 op = msg.get("op")
                 if op == "subscribe":
                     symbols = [str(s) for s in msg.get("symbols", [])][:50]
-                    await self.connect_symbols(ws, symbols)
+                    market = msg.get("market")
+                    await self.connect_symbols(
+                        ws, symbols, market if isinstance(market, str) else None
+                    )
                     subscribed = list(set(subscribed + symbols))
                 elif op == "unsubscribe":
                     symbols = [str(s) for s in msg.get("symbols", [])]
@@ -119,10 +128,12 @@ class ConnectionManager:
         except Exception:
             self.disconnect(ws, subscribed)
 
-    async def connect_symbols(self, ws: WebSocket, symbols: list[str]) -> None:
+    async def connect_symbols(
+        self, ws: WebSocket, symbols: list[str], market: str | None = None
+    ) -> None:
         for s in symbols:
             self.active.setdefault(s, set()).add(ws)
-            self._ensure_upstream(s)
+            await self._ensure_upstream(s, market)
             q = self.last_quote.get(s)
             if q:
                 await ws.send_text(json.dumps({"type": "quote", "data": q.to_dict()}))

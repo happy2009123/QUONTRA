@@ -1,15 +1,18 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { Suspense, useState, useTransition } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { signUp } from "@/app/auth/actions";
+import { supabaseConfigured } from "@/lib/supabase-browser";
 
-export default function RegisterPage() {
+function RegisterForm() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+  const next = searchParams.get("next") ?? "/dashboard";
 
   function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -23,7 +26,7 @@ export default function RegisterPage() {
       } else if (result?.success) {
         setSuccess(result.success);
       } else {
-        router.push("/dashboard");
+        router.push(next);
         router.refresh();
       }
     });
@@ -40,6 +43,7 @@ export default function RegisterPage() {
           <p className="mt-1 text-sm text-muted">Start with a free paper-trading workspace.</p>
 
           <form onSubmit={handleSubmit} className="mt-6 space-y-4">
+            <input type="hidden" name="next" value={next} />
             <div>
               <label htmlFor="name" className="mb-1.5 block text-xs uppercase tracking-wide text-muted">
                 Name
@@ -103,13 +107,30 @@ export default function RegisterPage() {
             </button>
           </form>
         </div>
+        {!supabaseConfigured() && (
+          <p className="mt-4 rounded border border-gold/40 bg-gold/10 px-3 py-2 text-center text-xs text-gold">
+            Authentication isn&apos;t configured. Set NEXT_PUBLIC_SUPABASE_URL and
+            NEXT_PUBLIC_SUPABASE_ANON_KEY on Vercel, then redeploy.
+          </p>
+        )}
         <p className="mt-4 text-center text-sm text-muted">
           Already registered?{" "}
-          <Link href="/login" className="text-gold hover:underline">
+          <Link
+            href={`/login?next=${encodeURIComponent(next)}`}
+            className="text-gold hover:underline"
+          >
             Sign in
           </Link>
         </p>
       </div>
     </div>
+  );
+}
+
+export default function RegisterPage() {
+  return (
+    <Suspense fallback={<div className="p-8 text-center text-sm text-muted">Loading…</div>}>
+      <RegisterForm />
+    </Suspense>
   );
 }

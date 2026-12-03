@@ -90,18 +90,28 @@ export default function Watchlist({ market, onMarketChange, selected, onSelect }
   useEffect(() => {
     if (instruments.length === 0) return;
     let cancelled = false;
-    const symbols = instruments.slice(0, 30).map((i) => i.symbol);
+    // backend caps subscriptions at 50 symbols per socket
+    const symbols = instruments.slice(0, 50).map((i) => i.symbol);
 
     const connect = () => {
       if (cancelled) return;
+      const scheduleReconnect = () => {
+        if (cancelled || reconnectRef.current != null) return;
+        reconnectRef.current = setTimeout(() => {
+          reconnectRef.current = null;
+          connect();
+        }, 4000);
+      };
       let ws: WebSocket;
       try {
         ws = new WebSocket(wsUrl());
       } catch {
+        scheduleReconnect();
         return;
       }
       wsRef.current = ws;
-      ws.onopen = () => ws.send(JSON.stringify({ op: "subscribe", symbols }));
+      ws.onopen = () =>
+        ws.send(JSON.stringify({ op: "subscribe", symbols, market }));
       ws.onmessage = (ev) => {
         try {
           const msg = JSON.parse(ev.data);
@@ -121,14 +131,7 @@ export default function Watchlist({ market, onMarketChange, selected, onSelect }
           /* ignore malformed */
         }
       };
-      ws.onclose = () => {
-        if (!cancelled && reconnectRef.current == null) {
-          reconnectRef.current = setTimeout(() => {
-            reconnectRef.current = null;
-            connect();
-          }, 4000);
-        }
-      };
+      ws.onclose = () => scheduleReconnect();
     };
     connect();
     return () => {
@@ -250,8 +253,8 @@ export default function Watchlist({ market, onMarketChange, selected, onSelect }
       </div>
 
       <div className="border-t border-border px-4 py-2 text-[10px] text-muted">
-        {instruments.length} instruments · {Object.keys(quotes).length} live quotes ·
-        dynamic from exchange metadata
+        {instruments.length} instruments · {Object.keys(quotes).length} quotes ·
+        live stream covers the top 50
       </div>
     </div>
   );

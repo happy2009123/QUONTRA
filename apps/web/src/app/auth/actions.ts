@@ -6,6 +6,9 @@ import { createClient, supabaseConfigured } from "@/lib/supabase";
 export async function signIn(formData: FormData) {
   const email = String(formData.get("email") ?? "").trim();
   const password = String(formData.get("password") ?? "");
+  const next = String(formData.get("next") ?? "");
+  const dest =
+    next.startsWith("/") && !next.startsWith("//") ? next : "/dashboard";
 
   if (!email || !password) {
     return { error: "Email and password are required." };
@@ -25,13 +28,16 @@ export async function signIn(formData: FormData) {
     return { error: e instanceof Error ? e.message : "Sign-in failed." };
   }
 
-  redirect("/dashboard");
+  redirect(dest);
 }
 
 export async function signUp(formData: FormData) {
   const email = String(formData.get("email") ?? "").trim();
   const password = String(formData.get("password") ?? "");
   const name = String(formData.get("name") ?? "").trim();
+  const next = String(formData.get("next") ?? "");
+  const dest =
+    next.startsWith("/") && !next.startsWith("//") ? next : "/dashboard";
 
   if (!email || !password) {
     return { error: "Email and password are required." };
@@ -61,7 +67,7 @@ export async function signUp(formData: FormData) {
   }
 
   if (session) {
-    redirect("/dashboard");
+    redirect(dest);
   }
   return { success: "Check your email to confirm your account." };
 }

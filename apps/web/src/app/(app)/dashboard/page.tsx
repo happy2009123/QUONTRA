@@ -8,7 +8,7 @@ import type { Market, Signal } from "@/lib/types";
 import { directionBadge, fmtPct, fmtPrice, fmtTime } from "@/lib/format";
 
 export default function DashboardPage() {
-  const [health, setHealth] = useState<Record<string, string> | null>(null);
+  const [health, setHealth] = useState<Record<string, string | number> | null>(null);
   const [signals, setSignals] = useState<Signal[]>([]);
   const [paper, setPaper] = useState<{
     equity: number;
@@ -17,29 +17,55 @@ export default function DashboardPage() {
     starting_balance: number;
   } | null>(null);
   const [notifications, setNotifications] = useState<Record<string, unknown>[]>([]);
+  const [signalsStatus, setSignalsStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [notificationsStatus, setNotificationsStatus] = useState<"loading" | "ready" | "error">(
+    "loading"
+  );
   const [market, setMarket] = useState<Market>("crypto");
   const [symbol, setSymbol] = useState("BTC");
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    Promise.all([
-      fetchHealth().catch(() => null),
-      fetchSignals(8).catch(() => ({ count: 0, signals: [] })),
-      fetchPaperAccount().catch(() => null),
-      fetchNotifications(5).catch(() => ({ count: 0, notifications: [] })),
-    ])
-      .then(([h, s, p, n]) => {
-        if (h) setHealth(h.services);
+    fetchHealth()
+      .then((h) => setHealth(h.services))
+      .catch(() => setHealth(null));
+
+    fetchSignals(8)
+      .then((s) => {
         setSignals(s.signals);
-        if (p) setPaper(p);
-        setNotifications(n.notifications);
+        setSignalsStatus("ready");
       })
-      .catch((e) => setError(e.message));
+      .catch((e) => {
+        setError(e instanceof Error ? e.message : "Failed to load signals");
+        setSignalsStatus("error");
+      });
+
+    fetchPaperAccount()
+      .then((p) => setPaper(p))
+      .catch(() => setPaper(null));
+
+    fetchNotifications(5)
+      .then((n) => {
+        setNotifications(n.notifications);
+        setNotificationsStatus("ready");
+      })
+      .catch((e) => {
+        setError(e instanceof Error ? e.message : "Failed to load notifications");
+        setNotificationsStatus("error");
+      });
   }, []);
 
   const activeSignals = signals.filter((s) => s.status === "active");
   const pnl = paper ? paper.equity - paper.starting_balance : 0;
   const pnlPct = paper && paper.starting_balance ? (pnl / paper.starting_balance) * 100 : 0;
+  const notificationsValue =
+    notificationsStatus === "loading"
+      ? "Loading…"
+      : notificationsStatus === "error"
+        ? "—"
+        : notifications.length >= 5
+          ? "5+"
+          : String(notifications.length);
 
   return (
     <div className="space-y-4 p-4">
@@ -84,7 +110,7 @@ export default function DashboardPage() {
         />
         <Kpi
           label="Notifications"
-          value={String(notifications.length)}
+          value={notificationsValue}
           sub="recent events"
         />
       </div>
@@ -98,12 +124,13 @@ export default function DashboardPage() {
           <div className="space-y-2 px-4 py-3">
             {health ? (
               Object.entries(health).map(([k, v]) => {
+                const sv = String(v);
                 const bad =
-                  /not configured|error|fail/i.test(v) && !/monitor/i.test(k);
+                  /not configured|error|unavailable|fail/i.test(sv) && !/monitor/i.test(k);
                 return (
                   <div key={k} className="flex items-start justify-between gap-3 text-xs">
                     <span className="text-muted">{k.replace(/_/g, " ")}</span>
-                    <span className={`text-right ${bad ? "text-gold" : "text-bull"}`}>{v}</span>
+                    <span className={`text-right ${bad ? "text-bear" : "text-bull"}`}>{sv}</span>
                   </div>
                 );
               })
@@ -122,7 +149,10 @@ export default function DashboardPage() {
             </Link>
           </div>
           <div className="divide-y divide-border/60">
-            {signals.length === 0 && (
+            {signalsStatus === "loading" && (
+              <div className="px-4 py-6 text-center text-xs text-muted">Loading signals…</div>
+            )}
+            {signalsStatus === "ready" && signals.length === 0 && (
               <div className="px-4 py-6 text-center text-xs text-muted">
                 No signals yet — run an analysis from the{" "}
                 <Link href="/chart" className="text-gold hover:underline">
@@ -131,24 +161,25 @@ export default function DashboardPage() {
                 .
               </div>
             )}
-            {signals.slice(0, 6).map((s) => (
-              <div key={s.id} className="flex flex-wrap items-center gap-2 px-4 py-2.5">
-                <span className={`rounded border px-2 py-0.5 text-xs font-semibold ${directionBadge(s.direction)}`}>
-                  {s.direction}
-                </span>
-                <span className="text-xs font-medium">{s.symbol}</span>
-                <span className="text-[10px] text-muted">{s.strategy_name}</span>
-                <span className="rounded border border-border px-1 text-[10px] text-muted">
-                  {s.timeframe}
-                </span>
-                <span className="ml-auto font-mono text-[11px] text-muted">
-                  {s.entry != null ? fmtPrice(s.entry) : "—"}
-                </span>
-                <span className="font-mono text-[11px] text-muted">
-                  {s.created_at ? fmtTime(s.created_at) : "—"}
-                </span>
-              </div>
-            ))}
+            {signalsStatus === "ready" &&
+              signals.slice(0, 6).map((s) => (
+                <div key={s.id} className="flex flex-wrap items-center gap-2 px-4 py-2.5">
+                  <span className={`rounded border px-2 py-0.5 text-xs font-semibold ${directionBadge(s.direction)}`}>
+                    {s.direction}
+                  </span>
+                  <span className="text-xs font-medium">{s.symbol}</span>
+                  <span className="text-[10px] text-muted">{s.strategy_name}</span>
+                  <span className="rounded border border-border px-1 text-[10px] text-muted">
+                    {s.timeframe}
+                  </span>
+                  <span className="ml-auto font-mono text-[11px] text-muted">
+                    {s.entry != null ? fmtPrice(s.entry) : "—"}
+                  </span>
+                  <span className="font-mono text-[11px] text-muted">
+                    {s.created_at ? fmtTime(s.created_at) : "—"}
+                  </span>
+                </div>
+              ))}
           </div>
         </div>
       </div>
@@ -157,7 +188,10 @@ export default function DashboardPage() {
         <div className="h-72">
           <Watchlist
             market={market}
-            onMarketChange={setMarket}
+            onMarketChange={(m) => {
+              setMarket(m);
+              setSymbol("");
+            }}
             selected={symbol}
             onSelect={setSymbol}
           />

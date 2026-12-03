@@ -15,6 +15,7 @@ interface Props {
   onParamsChange: (params: Record<string, unknown>) => void;
   onAnalyze: () => void;
   analyzing: boolean;
+  canRun?: boolean;
   monitorActive: boolean;
   onToggleMonitor: () => void;
 }
@@ -27,6 +28,7 @@ export default function StrategyPanel({
   onParamsChange,
   onAnalyze,
   analyzing,
+  canRun = true,
   monitorActive,
   onToggleMonitor,
 }: Props) {
@@ -47,6 +49,24 @@ export default function StrategyPanel({
   const categories = data?.categories ?? [];
   const filtered = category ? strategies.filter((s) => s.category === category) : strategies;
   const current = strategies.find((s) => s.key === selected);
+
+  // keep the selected strategy inside the active category filter
+  useEffect(() => {
+    if (data && filtered.length > 0 && !filtered.some((s) => s.key === selected)) {
+      onSelect(filtered[0].key, filtered[0].name);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [category, data]);
+
+  // only offer timeframes the selected strategy declares
+  const allowedTfs = current?.timeframes?.length ? current.timeframes : ALL_TIMEFRAMES;
+
+  useEffect(() => {
+    if (current?.timeframes?.length && !current.timeframes.includes(timeframe)) {
+      onTimeframeChange(current.timeframes[0]);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [current?.key]);
 
   useEffect(() => {
     if (current?.default_params) {
@@ -127,7 +147,7 @@ export default function StrategyPanel({
           Timeframe
         </label>
         <div className="flex flex-wrap gap-1">
-          {ALL_TIMEFRAMES.map((tf) => (
+          {allowedTfs.map((tf) => (
             <button
               key={tf}
               onClick={() => onTimeframeChange(tf)}
@@ -174,11 +194,17 @@ export default function StrategyPanel({
       <div className="flex flex-col gap-2 border-t border-border p-4">
         <button
           onClick={onAnalyze}
-          disabled={analyzing}
-          className="rounded bg-gold py-2.5 text-sm font-medium text-black transition-opacity hover:opacity-90 disabled:opacity-50"
+          disabled={analyzing || !canRun}
+          className="rounded bg-gold py-2.5 text-sm font-medium text-black transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+          title={canRun ? undefined : "Select an instrument from the watchlist first"}
         >
           {analyzing ? "Analyzing chart…" : "Run AI analysis"}
         </button>
+        {!canRun && (
+          <p className="text-center text-[11px] text-muted">
+            Select an instrument from the watchlist first.
+          </p>
+        )}
         <button
           onClick={onToggleMonitor}
           className={`rounded border py-2 text-xs transition-colors ${

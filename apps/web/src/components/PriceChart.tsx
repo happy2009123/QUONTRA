@@ -77,16 +77,14 @@ export default function PriceChart({
   const [fullscreen, setFullscreen] = useState(false);
   const lastCandleRef = useRef<{ time: number; open: number; high: number; low: number; close: number; volume?: number } | null>(null);
 
-  const updateStatus = useCallback(
-    (patch: Partial<ChartStatus>) => {
-      setStatus((prev) => {
-        const next = { ...prev, ...patch };
-        onStatusChange?.(next);
-        return next;
-      });
-    },
-    [onStatusChange]
-  );
+  const updateStatus = useCallback((patch: Partial<ChartStatus>) => {
+    setStatus((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  // mirror status to parent (never call parent setState during our render)
+  useEffect(() => {
+    onStatusChange?.(status);
+  }, [status, onStatusChange]);
 
   // ---------------------------------------------------------- chart setup
   useEffect(() => {
@@ -149,6 +147,7 @@ export default function PriceChart({
   // ------------------------------------------------- load candles (REST)
   const loadCandles = useCallback(async () => {
     updateStatus({ loading: true, error: null });
+    lastCandleRef.current = null;
     try {
       const data: CandlesResponse = await fetchCandles(market, symbol, timeframe, 400);
       const cs = candleSeriesRef.current;
@@ -170,10 +169,12 @@ export default function PriceChart({
       vs.setData(volData);
       chartRef.current?.timeScale().fitContent();
       const last = data.candles[data.candles.length - 1];
+      lastCandleRef.current = last ?? null;
       updateStatus({
         loading: false,
         source: data.source,
-        lastUpdateMs: last ? last.time * 1000 : Date.now(),
+        // freshness = when WE received the data, not the candle's open time
+        lastUpdateMs: Date.now(),
         stale: false,
         candleCount: data.candles.length,
       });
@@ -207,7 +208,7 @@ export default function PriceChart({
       wsRef.current = ws;
 
       ws.onopen = () => {
-        ws.send(JSON.stringify({ op: "subscribe", symbols: [symbol] }));
+        ws.send(JSON.stringify({ op: "subscribe", symbols: [symbol], market }));
         updateStatus({ wsConnected: true });
       };
       ws.onmessage = (ev) => {
@@ -230,12 +231,13 @@ export default function PriceChart({
                 high: Math.max(prev.high, q.last),
                 low: Math.min(prev.low, q.last),
                 close: q.last,
+                volume: prev.volume ?? 0,
               };
               cs.update(next);
               lastCandleRef.current = next;
               vs?.update({
                 time: bucket as UTCTimestamp,
-                value: prev.volume ?? 0,
+                value: next.volume,
                 color:
                   next.close >= next.open
                     ? "rgba(22,199,132,0.35)"
@@ -248,9 +250,15 @@ export default function PriceChart({
                 high: q.last,
                 low: q.last,
                 close: q.last,
+                volume: 0,
               };
               cs.update(next);
               lastCandleRef.current = next;
+              vs?.update({
+                time: bucket as UTCTimestamp,
+                value: 0,
+                color: "rgba(22,199,132,0.35)",
+              });
             }
             updateStatus({ lastUpdateMs: Date.now(), stale: false });
           } else if (msg.type === "heartbeat") {
@@ -303,26 +311,7 @@ export default function PriceChart({
       wsRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [symbol, timeframe]);
-
-  // refresh lastCandleRef on load
-  useEffect(() => {
-    lastCandleRef.current = null;
-    let alive = true;
-    (async () => {
-      try {
-        const data = await fetchCandles(market, symbol, timeframe, 400);
-        if (alive && data.candles.length) {
-          lastCandleRef.current = data.candles[data.candles.length - 1];
-        }
-      } catch {
-        /* handled by loadCandles */
-      }
-    })();
-    return () => {
-      alive = false;
-    };
-  }, [market, symbol, timeframe, status.candleCount]);
+  }, [symbol, timeframe, market]);
 
   // ------------------------------------- overlays: SL / targets / markers
   useEffect(() => {
@@ -413,13 +402,18 @@ export default function PriceChart({
   const toggleFullscreen = () => {
     const el = containerRef.current?.parentElement?.parentElement;
     if (!document.fullscreenElement) {
-      el?.requestFullscreen?.().catch(() => setFullscreen(true));
-      setFullscreen(true);
+      el?.requestFullscreen?.().catch(() => undefined);
     } else {
       document.exitFullscreen?.().catch(() => undefined);
-      setFullscreen(false);
     }
   };
+
+  // keep the button in sync with ESC / native exits
+  useEffect(() => {
+    const onFs = () => setFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener("fullscreenchange", onFs);
+    return () => document.removeEventListener("fullscreenchange", onFs);
+  }, []);
 
   const age = status.lastUpdateMs ? Date.now() - status.lastUpdateMs : null;
 
@@ -466,7 +460,9 @@ export default function PriceChart({
             {status.source ?? "—"}
           </span>
           <span className="text-muted">
-            {fmtTime(Math.floor((status.lastUpdateMs ?? Date.now()) / 1000))}
+            {status.lastUpdateMs
+              ? fmtTime(Math.floor(status.lastUpdateMs / 1000))
+              : "—"}
           </span>
           <button
             onClick={toggleFullscreen}

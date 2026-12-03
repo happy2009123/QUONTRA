@@ -4,12 +4,14 @@ import { Suspense, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { signIn } from "@/app/auth/actions";
+import { supabaseConfigured } from "@/lib/supabase-browser";
 
 function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+  const next = searchParams.get("next") ?? "/dashboard";
 
   function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -20,7 +22,7 @@ function LoginForm() {
       if (result?.error) {
         setError(result.error);
       } else {
-        router.push(searchParams.get("next") ?? "/dashboard");
+        router.push(next);
         router.refresh();
       }
     });
@@ -37,6 +39,7 @@ function LoginForm() {
           <p className="mt-1 text-sm text-muted">Access your trading intelligence workspace.</p>
 
           <form onSubmit={handleSubmit} className="mt-6 space-y-4">
+            <input type="hidden" name="next" value={next} />
             <div>
               <label htmlFor="email" className="mb-1.5 block text-xs uppercase tracking-wide text-muted">
                 Email
@@ -81,9 +84,18 @@ function LoginForm() {
             </button>
           </form>
         </div>
+        {!supabaseConfigured() && (
+          <p className="mt-4 rounded border border-gold/40 bg-gold/10 px-3 py-2 text-center text-xs text-gold">
+            Authentication isn&apos;t configured. Set NEXT_PUBLIC_SUPABASE_URL and
+            NEXT_PUBLIC_SUPABASE_ANON_KEY on Vercel, then redeploy.
+          </p>
+        )}
         <p className="mt-4 text-center text-sm text-muted">
           No account?{" "}
-          <Link href="/register" className="text-gold hover:underline">
+          <Link
+            href={`/register?next=${encodeURIComponent(next)}`}
+            className="text-gold hover:underline"
+          >
             Create one
           </Link>
         </p>

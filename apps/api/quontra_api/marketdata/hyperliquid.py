@@ -113,21 +113,27 @@ class HyperliquidAdapter(MarketDataAdapter):
             raise MarketDataError(f"Unsupported timeframe: {timeframe}")
         now = int(time.time() * 1000)
         interval_ms = seconds * 1000
-        payload = {
-            "type": "candleSnapshot",
-            "req": {
-                "coin": symbol,
-                "interval": timeframe,
-                "startTime": now - interval_ms * min(limit, 5000),
-                "endTime": now,
-            },
-        }
-        raw = await self._post(payload)
-        candles: list[Candle] = []
-        for c in raw or []:
-            try:
-                candles.append(
-                    Candle(
+        # one snapshot returns at most ~5000 candles — page backwards for deep
+        # history (backtests request up to 20k bars)
+        page_size = min(max(limit, 1), 5000)
+        end_ms = now
+        collected: dict[int, Candle] = {}
+        max_pages = min((limit + page_size - 1) // page_size + 1, 5)
+        for _ in range(max_pages):
+            payload = {
+                "type": "candleSnapshot",
+                "req": {
+                    "coin": symbol,
+                    "interval": timeframe,
+                    "startTime": max(end_ms - interval_ms * page_size, 0),
+                    "endTime": end_ms,
+                },
+            }
+            raw = await self._post(payload)
+            batch: list[Candle] = []
+            for c in raw or []:
+                try:
+                    candle = Candle(
                         time=int(c["t"]) // 1000,
                         open=float(c["o"]),
                         high=float(c["h"]),
@@ -135,11 +141,21 @@ class HyperliquidAdapter(MarketDataAdapter):
                         close=float(c["c"]),
                         volume=float(c["v"]),
                     )
-                )
-            except (KeyError, TypeError, ValueError):
-                continue  # skip malformed candles rather than emit fake data
-        candles.sort(key=lambda c: c.time)
-        return candles
+                except (KeyError, TypeError, ValueError):
+                    continue  # skip malformed candles rather than emit fake data
+                collected[candle.time] = candle
+                batch.append(candle)
+            if not batch or len(collected) >= limit:
+                break
+            oldest_ms = min(c.time for c in batch) * 1000
+            next_end = oldest_ms - 1
+            if next_end >= end_ms:
+                break
+            end_ms = next_end
+            if len(batch) < page_size // 2:
+                break  # provider returned a partial page: history exhausted
+        candles = sorted(collected.values(), key=lambda c: c.time)
+        return candles[-limit:] if len(candles) > limit else candles
 
     async def get_quote(self, symbol: str) -> Quote:
         ctx = await self._post({"type": "allMids"})

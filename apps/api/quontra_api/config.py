@@ -33,6 +33,10 @@ class Settings(BaseSettings):
     # Comma-separated list of allowed browser origins (add your Vercel domain)
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
 
+    # Render sets RENDER_EXTERNAL_URL automatically — used to self-ping /health
+    # so the free-tier service never spins down while monitors are active.
+    render_external_url: str = ""
+
     # Data-freshness guard: refuse to signal on data older than this
     max_stale_ms: int = 60_000
 

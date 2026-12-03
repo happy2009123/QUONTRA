@@ -3,13 +3,14 @@
 import { Suspense, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { signIn } from "@/app/auth/actions";
+import { requestPasswordReset, signIn } from "@/app/auth/actions";
 import { supabaseConfigured } from "@/lib/supabase-browser";
 
 function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const [error, setError] = useState<string | null>(null);
+  const [resetMsg, setResetMsg] = useState<{ text: string; isError: boolean } | null>(null);
   const [pending, startTransition] = useTransition();
   const next = searchParams.get("next") ?? "/dashboard";
 
@@ -24,6 +25,20 @@ function LoginForm() {
       } else {
         router.push(next);
         router.refresh();
+      }
+    });
+  }
+
+  function handleForgotPassword() {
+    const emailInput = document.getElementById("email") as HTMLInputElement;
+    const fd = new FormData();
+    fd.set("email", emailInput.value);
+    startTransition(async () => {
+      const result = await requestPasswordReset(fd);
+      if (result?.error) {
+        setResetMsg({ text: result.error, isError: true });
+      } else {
+        setResetMsg({ text: result?.success ?? "", isError: false });
       }
     });
   }
@@ -68,10 +83,24 @@ function LoginForm() {
                 placeholder="••••••••"
               />
             </div>
+            <div className="text-right">
+              <button
+                type="button"
+                onClick={handleForgotPassword}
+                className="text-[11px] text-muted hover:text-gold transition-colors"
+              >
+                Forgot password?
+              </button>
+            </div>
 
             {error && (
               <p className="rounded border border-bear/40 bg-bear/10 px-3 py-2 text-sm text-bear">
                 {error}
+              </p>
+            )}
+            {resetMsg && resetMsg.text && (
+              <p className={`text-[11px] ${resetMsg.isError ? "text-muted" : "text-bull"}`}>
+                {resetMsg.text}
               </p>
             )}
 

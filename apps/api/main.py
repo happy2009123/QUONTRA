@@ -27,8 +27,11 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+import httpx
+
 from quontra_api.auth import AuthUser, get_current_user
 from quontra_api.backtest import BacktestConfig, BacktestEngine
+from quontra_api.channels import deliver as deliver_external
 from quontra_api.config import get_settings
 from quontra_api.engine import AnalysisEngine, position_management_view
 from quontra_api.marketdata import (
@@ -100,6 +103,31 @@ async def notify(
             )
         except Exception:
             pass
+        asyncio.create_task(_deliver_external(user_id, kind, title, payload))
+
+
+async def _deliver_external(
+    user_id: str, kind: str, title: str, payload: dict[str, Any]
+) -> None:
+    """Telegram/webhook fan-out — best-effort, never blocks signal flow."""
+    try:
+        [profile] = await db.select("profiles", {"id": f"eq.{user_id}"}) or [None]
+        prefs = (profile or {}).get("preferences") or {}
+        kind_prefs = (prefs.get("notifications") or {}).get(kind) or {}
+        if kind_prefs.get("enabled") is False:
+            return
+        confidence = payload.get("confidence")
+        min_conf = kind_prefs.get("min_confidence") or 0
+        if (
+            kind == "signal"
+            and confidence is not None
+            and isinstance(confidence, (int, float))
+            and confidence < min_conf
+        ):
+            return
+        await deliver_external(prefs, kind, title, payload)
+    except Exception:
+        pass
 
 
 # PostgREST rejects unknown columns — only send real table columns.
@@ -124,13 +152,40 @@ ws_manager = ConnectionManager(md_service)
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    await _load_monitor_targets()
     monitor.start()
     heartbeat = asyncio.create_task(_heartbeat_loop())
+    keepalive = asyncio.create_task(_keepalive_loop())
     yield
     await monitor.stop()
     heartbeat.cancel()
+    keepalive.cancel()
     await md_service.close()
     await db.close()
+
+
+async def _load_monitor_targets() -> None:
+    """Restore persisted monitor targets so restarts never drop live monitoring."""
+    if not db.configured:
+        return
+    try:
+        rows = await db.select("monitor_targets", {}, limit=500)
+    except Exception:
+        return
+    for row in rows:
+        try:
+            monitor.add_target(
+                WatchTarget(
+                    user_id=row["user_id"],
+                    market=row["market"],
+                    symbol=row["symbol"],
+                    strategy_key=row["strategy_key"],
+                    timeframe=row["timeframe"],
+                    params=row.get("params") or {},
+                )
+            )
+        except Exception:
+            continue
 
 
 async def _heartbeat_loop() -> None:
@@ -138,6 +193,21 @@ async def _heartbeat_loop() -> None:
         await asyncio.sleep(15)
         try:
             await ws_manager.push_heartbeat()
+        except Exception:
+            pass
+
+
+async def _keepalive_loop() -> None:
+    """Self-ping the public URL so Render's free tier never spins down while
+    monitor targets are active (a spun-down service stops evaluating signals)."""
+    base = (get_settings().render_external_url or "").rstrip("/")
+    if not base:
+        return
+    while True:
+        await asyncio.sleep(600)
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                await client.get(f"{base}/health")
         except Exception:
             pass
 
@@ -206,6 +276,7 @@ class BacktestRequest(BaseModel):
     spread_bps: float = 1.0
     risk_per_trade_pct: float = 1.0
     starting_equity: float = 10_000.0
+    bars: int = Field(default=2000, ge=500, le=20_000)
 
 
 class PaperOrderRequest(BaseModel):
@@ -235,6 +306,14 @@ class NotificationPrefs(BaseModel):
     min_confidence: int = 0
 
 
+class ChannelsPrefs(BaseModel):
+    telegram_enabled: bool = False
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
+    webhook_enabled: bool = False
+    webhook_url: str = ""
+
+
 # ------------------------------------------------------------------- routes
 @app.get("/health")
 async def health() -> dict[str, Any]:
@@ -249,8 +328,14 @@ async def health() -> dict[str, Any]:
         "services": {
             "market_data": "ok",
             "hyperliquid": crypto_status,
-            "india_provider": settings.india_provider or "not configured",
-            "forex_provider": settings.forex_provider or "not configured",
+            "india_provider": getattr(
+                md_service.adapter(Market.INDIA), "provider", ""
+            )
+            or "not configured",
+            "forex_provider": getattr(
+                md_service.adapter(Market.FOREX), "provider", ""
+            )
+            or "not configured",
             "ai_provider": settings.ai_provider if settings.ai_api_key else "not configured (template explanations)",
             "database": "connected" if db.configured else "not configured",
             "monitor_targets": len(monitor.targets),
@@ -418,6 +503,7 @@ async def run_backtest(
             body.timeframe,
             params=body.params,
             config=cfg,
+            bars=body.bars,
         )
     except DataNotConfigured as exc:
         raise HTTPException(status_code=503, detail=str(exc))
@@ -676,6 +762,22 @@ async def start_monitor(
         params=body.params,
     )
     monitor.add_target(t)
+    if db.configured:
+        try:
+            await db.upsert(
+                "monitor_targets",
+                {
+                    "user_id": user.id,
+                    "market": body.market,
+                    "symbol": body.symbol,
+                    "strategy_key": body.strategy,
+                    "timeframe": body.timeframe,
+                    "params": body.params,
+                },
+                on_conflict="user_id,market,symbol,strategy_key,timeframe",
+            )
+        except Exception:
+            pass  # still monitored in-memory; row is retried on next start
     return {"status": "monitoring", "key": t.key, "target": t.__dict__ | {"params": body.params}}
 
 
@@ -687,6 +789,20 @@ async def stop_monitor(
     if t is None or t.user_id != user.id:
         raise HTTPException(status_code=404, detail="Monitor target not found")
     monitor.remove_target(key)
+    if db.configured:
+        try:
+            await db.delete(
+                "monitor_targets",
+                {
+                    "user_id": f"eq.{t.user_id}",
+                    "market": f"eq.{t.market}",
+                    "symbol": f"eq.{t.symbol}",
+                    "strategy_key": f"eq.{t.strategy_key}",
+                    "timeframe": f"eq.{t.timeframe}",
+                },
+            )
+        except Exception:
+            pass
     return {"status": "stopped", "key": key}
 
 
@@ -742,6 +858,76 @@ async def save_notification_prefs(
     current["notifications"] = channels
     await db.update("profiles", {"id": f"eq.{user.id}"}, {"preferences": current})
     return {"preferences": current}
+
+
+def _channels_view(ch: dict[str, Any]) -> dict[str, Any]:
+    tg = ch.get("telegram") or {}
+    wh = ch.get("webhook") or {}
+    return {
+        "telegram": {
+            "enabled": bool(tg.get("enabled")),
+            "chat_id": str(tg.get("chat_id") or ""),
+            "has_token": bool(tg.get("bot_token")),
+        },
+        "webhook": {
+            "enabled": bool(wh.get("enabled")),
+            "url": str(wh.get("url") or ""),
+        },
+    }
+
+
+async def _load_channels_prefs(user_id: str) -> dict[str, Any]:
+    [profile] = await db.select("profiles", {"id": f"eq.{user_id}"}) or [None]
+    return ((profile or {}).get("preferences") or {})
+
+
+@app.get("/api/notifications/channels")
+async def get_notification_channels(
+    user: AuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    prefs = await _load_channels_prefs(user.id)
+    return _channels_view(prefs.get("channels") or {})
+
+
+@app.post("/api/notifications/channels")
+async def save_notification_channels(
+    body: ChannelsPrefs,
+    user: AuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    prefs = await _load_channels_prefs(user.id)
+    ch = prefs.get("channels") or {}
+    tg = dict(ch.get("telegram") or {})
+    wh = dict(ch.get("webhook") or {})
+    tg["enabled"] = body.telegram_enabled
+    tg["chat_id"] = body.telegram_chat_id.strip()
+    if body.telegram_bot_token.strip():
+        tg["bot_token"] = body.telegram_bot_token.strip()
+    wh["enabled"] = body.webhook_enabled
+    wh["url"] = body.webhook_url.strip()
+    ch["telegram"] = tg
+    ch["webhook"] = wh
+    prefs["channels"] = ch
+    await db.update("profiles", {"id": f"eq.{user.id}"}, {"preferences": prefs})
+    return _channels_view(ch)
+
+
+@app.post("/api/notifications/channels/test")
+async def test_notification_channels(
+    user: AuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    prefs = await _load_channels_prefs(user.id)
+    delivered = await deliver_external(
+        prefs,
+        "test",
+        "Test alert",
+        {"message": "QUONTRA notification channels are working."},
+    )
+    if not delivered:
+        raise HTTPException(
+            status_code=400,
+            detail="No channel enabled — configure Telegram or a webhook first.",
+        )
+    return {"delivered": delivered}
 
 
 # ---------------------------------------------------------------- websocket

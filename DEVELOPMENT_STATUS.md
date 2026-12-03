@@ -87,14 +87,26 @@ backend `pytest tests -q` → **101 passed**.
 
 | Area | Status |
 |------|--------|
-| Supabase credentials | App works; auth/RLS/DB-backed features require `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_JWT_SECRET`, and applying `supabase/migrations/0001_init.sql`. Pages render without backend; live data requires backend running. |
-| India (NSE/NIFTY/BANKNIFTY) live data | **Provider-gated.** Requires authorized `INDIA_PROVIDER` + `INDIA_API_KEY`. Without it: honest 503 `DATA_NOT_CONFIGURED`, `MARKET_CLOSED`, `DATA_MISSING`, `DATA_STALE`. Never fabricated. |
-| Forex live data | **Provider-gated.** Requires `FOREX_PROVIDER` + `FOREX_API_KEY`. Same honest no-data behavior. |
+| Supabase credentials | App works; auth/RLS/DB-backed features require `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_JWT_SECRET`, and applying `supabase/migrations/0001_init.sql` **and `0002_monitor_targets.sql`**. Pages render without backend; live data requires backend running. |
+| India (NSE/NIFTY/BANKNIFTY/SENSEX + 13 NSE equities) live data | **Live by default via keyless Yahoo Finance** (`INDIA_PROVIDER` empty or `yahoo`). Set `INDIA_PROVIDER` (upstox/kite/dhan) + `INDIA_API_KEY` to upgrade to an authorized tick feed. Without either: honest 503, never fabricated. Yahoo is delayed (~15m), session-gated 09:15–15:30 IST; closed-session candles are accepted with market status reported honestly. |
+| Forex live data | **Live by default via keyless Yahoo Finance** (`FOREX_PROVIDER` empty or `yahoo`) — 16 major/minor pairs, Sun 22:00–Fri 22:00 UTC. `FOREX_PROVIDER` + `FOREX_API_KEY` (twelvedata/polygon) upgrades to a professional feed. |
 | AI provider | Optional `AI_PROVIDER` + `AI_API_KEY` + `AI_MODEL`; otherwise deterministic explanation fallback. AI never invents data or overrides signal logic. |
 | Real-money broker execution | **Not included.** Paper trading only. Real trading would require explicit authorized broker API integration + user authorization + risk controls. |
 | `middleware` → `proxy` | Next.js 16 prints a **deprecation warning** for `middleware` convention (suggests rename to `proxy`); currently still supported, build passes. Not an error. |
 | Empty `packages/*` | `packages/{indicators,market-data,strategies}` are empty scaffolding; all logic is in `apps/api`. No build impact. |
-| ESLint | 9 non-fatal warnings (`@typescript-eslint/no-unused-vars`, advisory `react-hooks/set-state-in-effect`, `react-hooks/purity`); **0 errors**. Not blocking. |
+| ESLint | 12 advisory warnings (`react-hooks/set-state-in-effect`, `react-hooks/purity`, `react-hooks/exhaustive-deps`, `no-location-assign-relative-destination`); **0 errors**. Not blocking. |
+
+---
+
+## Tier 1 — production readiness (implemented)
+
+- **Persistent monitoring**: monitor targets are stored in `public.monitor_targets` (migration `0002`) and reloaded on backend start — restarts no longer drop live signal monitoring. Add/stop monitor writes/deletes the row (in-memory state remains the runtime source of truth).
+- **Render keepalive**: when `RENDER_EXTERNAL_URL` is set (Render sets it automatically), the API self-pings `/health` every 10 minutes so the free tier never spins down while monitors are active.
+- **Password reset + email confirmation**: "Forgot password?" on `/login` → Supabase reset mail → `/reset-password` (PKCE code exchanged in middleware). Confirmation links land on `/` and redirect to `/dashboard`.
+- **External alert channels**: per-user **Telegram bot** + **generic webhook** (Discord/Slack/Zapier) delivery from `quontra_api/channels.py`, configured under Settings → Alert channels, with a "Send test alert" button. Delivery honors per-kind enable/min-confidence prefs; failures never block signal generation.
+- **Deep-history backtests**: Hyperliquid candles paginate up to 20k bars; `bars` param on `POST /api/backtest` (500–20000, default 2000); backtest UI offers 1k/2k/5k (5k ≈ 1 min — the engine is O(n²) by design: no look-ahead, per-bar recompute).
+- **CI**: `.github/workflows/ci.yml` runs pytest (Python 3.12) + eslint + `next build` on every push/PR to `main`.
+- **Keyless multi-market**: `YahooAdapter` powers India + Forex out of the box; closed-session freshness is relaxed only when the market reports closed (crypto 24/7 path unchanged).
 
 ---
 
@@ -110,9 +122,10 @@ backend `pytest tests -q` → **101 passed**.
 
 ## Verified end-to-end (this session)
 
-- `npm run build` (Turbopack) in `apps/web` → exit 0; routes listed above.
-- `npm run lint` → exit 0; 0 errors.
-- `python -m pytest tests -q` in `apps/api` → **101 passed**.
+- `npm run build` (Turbopack) in `apps/web` → exit 0; routes include `/reset-password`.
+- `npm run lint` → exit 0; 0 errors (12 advisory warnings).
+- `python -m pytest tests -q` in `apps/api` → **111 passed**.
+- Live Yahoo checks: `NIFTY50/EUR-USD` candles through the full validation path, quotes, session status, 16+16 instruments; Hyperliquid deep backtest (5000 bars) ran end-to-end.
 - `GET /health`, `GET /api/strategies` (count 31) verified.
 - `package-lock.json` repaired (41 broken entries); `@supabase/ssr` added; `npm install` clean.
 
@@ -138,9 +151,9 @@ SUPABASE_JWT_SECRET=
 SUPABASE_DB_URL=
 HYPERLIQUID_API_URL=https://api.hyperliquid.xyz
 HYPERLIQUID_WS_URL=wss://api.hyperliquid.xyz/ws
-INDIA_PROVIDER=
+INDIA_PROVIDER=            # empty or "yahoo" = keyless Yahoo feed (default); upstox/kite/dhan = credentialed
 INDIA_API_KEY=
-FOREX_PROVIDER=
+FOREX_PROVIDER=            # empty or "yahoo" = keyless Yahoo feed (default); twelvedata/polygon = credentialed
 FOREX_API_KEY=
 AI_PROVIDER=
 AI_API_KEY=
@@ -149,5 +162,7 @@ PAPER_STARTING_BALANCE=100000
 API_HOST=127.0.0.1
 API_PORT=8000
 API_CORS_ORIGINS=http://localhost:3000
+CORS_ORIGINS=http://localhost:3000            # comma-separated allowed browser origins
+RENDER_EXTERNAL_URL=       # set automatically on Render — enables the keepalive self-ping
 ```
 **No secrets are committed.** `.env*` are gitignored.

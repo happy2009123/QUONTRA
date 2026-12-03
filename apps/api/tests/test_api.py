@@ -129,10 +129,36 @@ def test_market_status_endpoint(client):
 
 
 def test_unconfigured_india_market_is_honest(client, monkeypatch):
-    # India adapter without provider → 503 with clear message, never fake data
+    # a credentialed provider without a key → 503 with clear message, never fake data
+    from quontra_api.marketdata.india import IndiaAdapter
+
+    orig = app_module.md_service.adapters.get("india")
+    app_module.md_service.adapters["india"] = IndiaAdapter(
+        provider="upstox", api_key=""
+    )
+    try:
+        r = client.get("/api/markets/india/instruments")
+        assert r.status_code == 503
+        assert "provider" in r.json()["detail"].lower()
+    finally:
+        app_module.md_service.adapters["india"] = orig
+
+
+def test_default_india_provider_is_yahoo(client):
+    # keyless Yahoo Finance feed is the honest default — instruments must list
     r = client.get("/api/markets/india/instruments")
-    assert r.status_code == 503
-    assert "provider" in r.json()["detail"].lower()
+    assert r.status_code == 200
+    body = r.json()
+    symbols = {i["symbol"] for i in body["instruments"]}
+    assert {"NIFTY50", "BANKNIFTY", "SENSEX"} <= symbols
+
+
+def test_default_forex_provider_is_yahoo(client):
+    r = client.get("/api/markets/forex/instruments")
+    assert r.status_code == 200
+    body = r.json()
+    symbols = {i["symbol"] for i in body["instruments"]}
+    assert "EUR/USD" in symbols
 
 
 def test_websocket_connects(client):

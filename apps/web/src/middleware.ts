@@ -11,6 +11,7 @@ export async function middleware(request: NextRequest) {
 
   // If Supabase isn't configured, don't crash middleware — render pages publicly.
   let user: unknown = null;
+  let code: string | null = null;
   if (supabaseUrl && supabaseKey) {
     try {
       const supabase = createServerClient(supabaseUrl, supabaseKey, {
@@ -27,6 +28,11 @@ export async function middleware(request: NextRequest) {
           },
         },
       });
+
+      code = request.nextUrl.searchParams.get("code");
+      if (code) {
+        await supabase.auth.exchangeCodeForSession(code);
+      }
 
       const {
         data: { user: u },
@@ -56,6 +62,13 @@ export async function middleware(request: NextRequest) {
       url.search = "";
       return NextResponse.redirect(url);
     }
+  }
+
+  if (supabaseUrl && supabaseKey && code && pathname === "/") {
+    const url = request.nextUrl.clone();
+    url.pathname = "/dashboard";
+    url.search = "";
+    return NextResponse.redirect(url);
   }
 
   return response;

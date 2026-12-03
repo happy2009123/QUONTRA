@@ -1,6 +1,7 @@
 "use server";
 
 import { redirect } from "next/navigation";
+import { headers } from "next/headers";
 import { createClient, supabaseConfigured } from "@/lib/supabase";
 
 export async function signIn(formData: FormData) {
@@ -29,6 +30,61 @@ export async function signIn(formData: FormData) {
   }
 
   redirect(dest);
+}
+
+export async function requestPasswordReset(formData: FormData) {
+  const email = String(formData.get("email") ?? "").trim();
+
+  if (!email) {
+    return { error: "Email is required." };
+  }
+
+  if (!supabaseConfigured()) {
+    return { error: "Authentication isn't configured." };
+  }
+
+  try {
+    const supabase = await createClient();
+    const origin = (await headers()).get("origin") ?? "";
+    const { error } = await supabase.auth.resetPasswordForEmail(email, {
+      redirectTo: `${origin}/reset-password`,
+    });
+    if (error) {
+      return { error: error.message };
+    }
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : "Couldn't send reset link." };
+  }
+
+  return { success: "Password reset link sent — check your email." };
+}
+
+export async function resetPassword(formData: FormData) {
+  const password = String(formData.get("password") ?? "");
+  const confirm = String(formData.get("confirm") ?? "");
+
+  if (password.length < 8) {
+    return { error: "Password must be at least 8 characters." };
+  }
+  if (password !== confirm) {
+    return { error: "Passwords do not match." };
+  }
+
+  if (!supabaseConfigured()) {
+    return { error: "Authentication isn't configured." };
+  }
+
+  try {
+    const supabase = await createClient();
+    const { error } = await supabase.auth.updateUser({ password });
+    if (error) {
+      return { error: error.message };
+    }
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : "Couldn't update password." };
+  }
+
+  redirect("/dashboard");
 }
 
 export async function signUp(formData: FormData) {

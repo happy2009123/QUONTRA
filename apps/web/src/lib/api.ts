@@ -26,8 +26,14 @@ export class ApiError extends Error {
 
 async function request<T>(
   path: string,
-  options: { method?: string; body?: unknown; auth?: boolean } = {}
+  options: {
+    method?: string;
+    body?: unknown;
+    auth?: boolean;
+    timeoutMs?: number;
+  } = {}
 ): Promise<T> {
+  const timeoutMs = options.timeoutMs ?? 30_000;
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (options.auth !== false) {
     const token = await getAccessToken();
@@ -40,14 +46,15 @@ async function request<T>(
       headers,
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
       cache: "no-store",
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (e) {
     const timedOut = e instanceof DOMException && e.name === "TimeoutError";
+    const secs = Math.round(timeoutMs / 1000);
     throw new ApiError(
       0,
       timedOut
-        ? `Backend timed out at ${API_URL} (30s) — the server may be cold-starting. Retry in a moment.`
+        ? `Backend timed out at ${API_URL} (${secs}s) — deep analysis can take a while; retry in a moment.`
         : `Backend unreachable at ${API_URL} — check NEXT_PUBLIC_API_URL (must be the https:// Render URL, no trailing path) and redeploy.`
     );
   }
@@ -216,10 +223,11 @@ export interface BacktestRequest {
   spread_bps?: number;
   risk_per_trade_pct?: number;
   starting_equity?: number;
+  bars?: number;
 }
 
 export const runBacktest = (body: BacktestRequest) =>
-  request<BacktestResult>(`/api/backtest`, { method: "POST", body });
+  request<BacktestResult>(`/api/backtest`, { method: "POST", body, timeoutMs: 180_000 });
 
 // ---------------------------------------------------------- paper trading
 export const fetchPaperAccount = () =>
@@ -296,6 +304,31 @@ export const saveNotificationSettings = (
   prefs: { kind: string; enabled: boolean; min_confidence?: number }[]
 ) =>
   request(`/api/notifications/settings`, { method: "POST", body: prefs });
+
+export interface NotificationChannels {
+  telegram: { enabled: boolean; chat_id: string; has_token: boolean };
+  webhook: { enabled: boolean; url: string };
+}
+
+export const fetchNotificationChannels = () =>
+  request<NotificationChannels>(`/api/notifications/channels`);
+
+export const saveNotificationChannels = (body: {
+  telegram_enabled: boolean;
+  telegram_bot_token?: string;
+  telegram_chat_id: string;
+  webhook_enabled: boolean;
+  webhook_url: string;
+}) =>
+  request<NotificationChannels>(`/api/notifications/channels`, {
+    method: "POST",
+    body,
+  });
+
+export const testNotificationChannels = () =>
+  request<{ delivered: string[] }>(`/api/notifications/channels/test`, {
+    method: "POST",
+  });
 
 // ---------------------------------------------------------------- health
 export const fetchHealth = () =>

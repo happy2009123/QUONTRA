@@ -101,6 +101,7 @@ class BacktestEngine:
         params: dict[str, Any] | None = None,
         config: BacktestConfig | None = None,
         candles: list[Candle] | None = None,
+        bars: int | None = None,
     ) -> BacktestResult:
         cfg = config or BacktestConfig()
         if timeframe not in TIMEFRAME_SECONDS:
@@ -109,7 +110,9 @@ class BacktestEngine:
         if spec is None:
             raise MarketDataError(f"Unknown strategy: {strategy_key}")
         if candles is None:
-            candles = await self.md.candles(market, symbol, timeframe, limit=1500)
+            candles = await self.md.candles(
+                market, symbol, timeframe, limit=min(max(bars or 2000, 200), 20_000)
+            )
         if len(candles) < cfg.warmup + 10:
             raise MarketDataError(
                 f"Not enough candles for backtest ({len(candles)} < {cfg.warmup + 10})"

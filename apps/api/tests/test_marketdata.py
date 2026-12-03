@@ -93,6 +93,113 @@ def test_validate_rejects_unsupported_tf():
         validate_candles(fresh_candles(), "9m")
 
 
+def test_validate_allow_stale_skips_recency_only():
+    cs = fresh_candles(n=50, tf_seconds=60)
+    old = [
+        Candle(time=c.time - 100_000, open=c.open, high=c.high, low=c.low,
+               close=c.close, volume=c.volume)
+        for c in cs
+    ]
+    # default: recency enforced
+    with pytest.raises(MarketDataError):
+        validate_candles(old, "1m")
+    # allow_stale: accepted (closed session)
+    validate_candles(old, "1m", allow_stale=True)
+    # ordering still enforced even with allow_stale
+    broken = list(old)
+    broken[10], broken[11] = broken[11], broken[10]
+    with pytest.raises(MarketDataError):
+        validate_candles(broken, "1m", allow_stale=True)
+
+
+# ------------------------------------------------------------------ yahoo
+def test_yahoo_symbol_mapping():
+    from quontra_api.marketdata.yahoo import YahooAdapter
+
+    ind = YahooAdapter(Market.INDIA)
+    assert ind._yahoo_symbol("NIFTY50") == "^NSEI"
+    assert ind._yahoo_symbol("BANKNIFTY") == "^NSEBANK"
+    assert ind._yahoo_symbol("SENSEX") == "^BSESN"
+    assert ind._yahoo_symbol("RELIANCE") == "RELIANCE.NS"
+    fx = YahooAdapter(Market.FOREX)
+    assert fx._yahoo_symbol("EUR/USD") == "EURUSD=X"
+    assert fx._yahoo_symbol("usd/jpy") == "USDJPY=X"
+    with pytest.raises(MarketDataError):
+        fx._yahoo_symbol("NOTAPAIR")
+
+
+def test_yahoo_aggregate_4h():
+    from quontra_api.marketdata.yahoo import YahooAdapter
+
+    width = 4 * 3600
+    start = 1_700_000_000 - 1_700_000_000 % width
+    base = [
+        Candle(
+            time=start + i * 3600,
+            open=100 + i,
+            high=110 + i,
+            low=90 + i,
+            close=101 + i,
+            volume=10,
+        )
+        for i in range(8)
+    ]
+    out = YahooAdapter._aggregate(base, 4, 3600)
+    assert len(out) == 2
+    assert out[0].open == base[0].open
+    assert out[0].high == max(c.high for c in base[:4])
+    assert out[0].low == min(c.low for c in base[:4])
+    assert out[0].close == base[3].close
+    assert out[0].volume == 40
+    assert out[1].time == start + width
+    assert out[1].close == base[7].close
+
+
+def test_yahoo_instruments_catalog():
+    from quontra_api.marketdata.yahoo import YahooAdapter
+
+    async def run():
+        ind = YahooAdapter(Market.INDIA)
+        fx = YahooAdapter(Market.FOREX)
+        return await ind.list_instruments(), await fx.list_instruments()
+
+    india, forex = asyncio.run(run())
+    ind_syms = [i.symbol for i in india]
+    assert "NIFTY50" in ind_syms and "SENSEX" in ind_syms
+    assert len(india) >= 10
+    fx_syms = [i.symbol for i in forex]
+    assert "EUR/USD" in fx_syms and "USD/JPY" in fx_syms
+
+
+# ---------------------------------------------------------------- channels
+def test_channels_deliver_disabled_returns_empty():
+    import asyncio
+
+    from quontra_api.channels import deliver
+
+    out = asyncio.run(deliver({}, "signal", "t", {"confidence": 80}))
+    assert out == []
+    out = asyncio.run(
+        deliver(
+            {"channels": {"telegram": {"enabled": False},
+                          "webhook": {"enabled": False}}},
+            "signal",
+            "t",
+            {},
+        )
+    )
+    assert out == []
+
+
+def test_channels_signal_body_formatting():
+    from quontra_api.channels import _signal_body
+
+    body = _signal_body(
+        {"entry": 100.5, "stop_loss": 95.0, "targets": [110, 120], "confidence": 82}
+    )
+    assert "100.5" in body and "95.0" in body and "110" in body and "82" in body
+
+
 # ----------------------------------------------------------- hyperliquid
 def make_hl_client(handler):
     return httpx.AsyncClient(transport=httpx.MockTransport(handler))

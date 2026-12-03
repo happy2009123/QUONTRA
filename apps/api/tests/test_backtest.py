@@ -121,3 +121,27 @@ def test_serialize_roundtrip(engine):
     for k in ("total_trades", "win_rate", "profit_factor", "max_drawdown_pct",
               "equity_curve", "trades", "costs_paid"):
         assert k in d
+
+
+def test_backtest_run_accepts_bars_parameter():
+    import asyncio
+
+    engine = BacktestEngine(FakeAdapter())
+    res = asyncio.run(
+        engine.run("crypto", "TEST:AAA", "supertrend", "1h", bars=500)
+    )
+    assert res.total_trades >= 0
+    assert res.equity_curve
+
+
+def test_backtest_request_bars_bounds():
+    from pydantic import ValidationError
+
+    from main import BacktestRequest
+
+    ok = BacktestRequest(market="crypto", symbol="BTC", strategy="rsi")
+    assert ok.bars == 2000
+    with pytest.raises(ValidationError):
+        BacktestRequest(market="crypto", symbol="BTC", strategy="rsi", bars=50_000)
+    with pytest.raises(ValidationError):
+        BacktestRequest(market="crypto", symbol="BTC", strategy="rsi", bars=10)

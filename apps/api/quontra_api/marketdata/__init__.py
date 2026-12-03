@@ -19,6 +19,7 @@ from .base import (
 from .forex import ForexAdapter
 from .hyperliquid import HyperliquidAdapter
 from .india import IndiaAdapter
+from .yahoo import YahooAdapter
 
 __all__ = [
     "TIMEFRAME_SECONDS",
@@ -37,16 +38,26 @@ __all__ = [
 class MarketDataService:
     def __init__(self) -> None:
         s = get_settings()
+        # "" or "yahoo" -> keyless Yahoo Finance feed; any other provider name
+        # uses the credentialed provider adapter.
+        india = (
+            YahooAdapter(Market.INDIA)
+            if s.india_provider.strip().lower() in ("", "yahoo")
+            else IndiaAdapter(provider=s.india_provider, api_key=s.india_api_key)
+        )
+        forex = (
+            YahooAdapter(Market.FOREX)
+            if s.forex_provider.strip().lower() in ("", "yahoo")
+            else ForexAdapter(provider=s.forex_provider, api_key=s.forex_api_key)
+        )
         self.adapters: dict[Market, MarketDataAdapter] = {
             Market.CRYPTO: HyperliquidAdapter(
                 rest_url=s.hyperliquid_api_url,
                 ws_url=s.hyperliquid_ws_url,
                 stale_ms=s.max_stale_ms,
             ),
-            Market.INDIA: IndiaAdapter(
-                provider=s.india_provider, api_key=s.india_api_key
-            ),
-            Market.FOREX: ForexAdapter(provider=s.forex_provider, api_key=s.forex_api_key),
+            Market.INDIA: india,
+            Market.FOREX: forex,
         }
 
     def adapter(self, market: Market | str) -> MarketDataAdapter:
@@ -60,7 +71,23 @@ class MarketDataService:
         self, market: Market | str, symbol: str, timeframe: str, limit: int = 300
     ) -> list[Candle]:
         candles = await self.adapter(market).get_candles(symbol, timeframe, limit)
-        validate_candles(candles, timeframe)
+        try:
+            validate_candles(candles, timeframe)
+        except MarketDataError as exc:
+            # Closed sessions legitimately end on an old candle — accept the
+            # series when the market is not currently open (structure/OHLC
+            # checks still ran inside validate_candles).
+            msg = str(exc)
+            stale_like = "Stale market data" in msg or "does not reach current time" in msg
+            if not stale_like:
+                raise
+            try:
+                st = await self.status(market)
+            except MarketDataError:
+                st = None
+            if st is not None and st.open:
+                raise
+            validate_candles(candles, timeframe, allow_stale=True)
         return candles
 
     async def quote(self, market: Market | str, symbol: str) -> Quote:
@@ -77,10 +104,14 @@ class MarketDataService:
             await adapter.close()
 
 
-def validate_candles(candles: list[Candle], timeframe: str) -> None:
+def validate_candles(
+    candles: list[Candle], timeframe: str, *, allow_stale: bool = False
+) -> None:
     """Reject stale/incomplete candle series before it can reach the engine.
 
     Raises MarketDataError when data cannot be trusted for signal generation.
+    allow_stale=True skips only the two recency checks (used for closed
+    sessions) — ordering and OHLC sanity are always enforced.
     """
     if not candles:
         raise MarketDataError("No candles returned")
@@ -97,6 +128,8 @@ def validate_candles(candles: list[Candle], timeframe: str) -> None:
             raise MarketDataError("Invalid OHLC relationship in candle data")
         if c.close <= 0 or c.high <= 0 or c.low <= 0:
             raise MarketDataError("Non-positive price in candle data")
+    if allow_stale:
+        return
     # freshness: the newest candle must not be more than 2 periods old
     newest_age = time.time() - candles[-1].time
     tolerance = seconds * 2 + 60

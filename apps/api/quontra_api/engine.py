@@ -84,9 +84,17 @@ class AnalysisEngine:
         # exact validation with timeframe awareness
         newest_age_ms = int((t0 - candles[-1].time) * 1000)
         if newest_age_ms > TIMEFRAME_SECONDS[timeframe] * 2 * 1000 + 60_000:
-            raise MarketDataError(
-                f"Stale data: newest candle is {newest_age_ms}ms old"
-            )
+            # closed sessions end on an old candle — allowed only when the
+            # market itself reports closed (crypto is 24/7 and never hits this)
+            market_open = True
+            try:
+                market_open = (await self.md.status(market)).open
+            except MarketDataError:
+                pass
+            if market_open:
+                raise MarketDataError(
+                    f"Stale data: newest candle is {newest_age_ms}ms old"
+                )
 
         # optional quote for live price context
         price: float | None = None

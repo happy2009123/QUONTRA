@@ -68,6 +68,7 @@ export default function BacktestPage() {
   const [spread, setSpread] = useState(1);
   const [riskPct, setRiskPct] = useState(1);
   const [equity, setEquity] = useState(10_000);
+  const [bars, setBars] = useState(2000);
   const [strategies, setStrategies] = useState<StrategiesResponse["strategies"]>([]);
   const [strategiesLoading, setStrategiesLoading] = useState(true);
   const [loading, setLoading] = useState(false);
@@ -118,6 +119,7 @@ export default function BacktestPage() {
         spread_bps: spread,
         risk_per_trade_pct: riskPct,
         starting_equity: equity,
+        bars,
       });
       setResult(res);
     } catch (e) {
@@ -125,7 +127,7 @@ export default function BacktestPage() {
     } finally {
       setLoading(false);
     }
-  }, [market, symbol, strategy, timeframe, commission, slippage, spread, riskPct, equity]);
+  }, [market, symbol, strategy, timeframe, commission, slippage, spread, riskPct, equity, bars]);
 
   return (
     <div className="space-y-4 p-4 md:p-6">
@@ -248,6 +250,19 @@ export default function BacktestPage() {
               className="mt-1 w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm normal-case text-text outline-none focus:border-gold"
             />
           </label>
+
+          <label className="block text-[10px] uppercase tracking-wider text-muted">
+            History (bars)
+            <select
+              value={bars}
+              onChange={(e) => setBars(Number(e.target.value))}
+              className="mt-1 w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm normal-case text-text outline-none focus:border-gold"
+            >
+              <option value={1000}>1,000 — fast</option>
+              <option value={2000}>2,000 — recommended</option>
+              <option value={5000}>5,000 — deep (~1 min)</option>
+            </select>
+          </label>
         </div>
 
         <div className="mt-4 flex items-center gap-3">
@@ -256,9 +271,16 @@ export default function BacktestPage() {
             disabled={loading || strategiesLoading || !symbol}
             className="rounded bg-gold px-4 py-2 text-sm font-medium text-black transition-opacity hover:opacity-90 disabled:opacity-50"
           >
-            {loading ? "Running…" : "Run backtest"}
+            {loading
+              ? bars >= 5000
+                ? "Running deep backtest…"
+                : "Running…"
+              : "Run backtest"}
           </button>
           {!symbol && <span className="text-xs text-muted">Select a symbol to run a backtest</span>}
+          {loading && bars >= 5000 && (
+            <span className="text-xs text-muted">Deep history can take up to a minute</span>
+          )}
         </div>
 
         {error && (

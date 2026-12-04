@@ -171,6 +171,36 @@ def test_yahoo_instruments_catalog():
     assert "EUR/USD" in fx_syms and "USD/JPY" in fx_syms
 
 
+def test_yahoo_repairs_invalid_ohlc_rows(monkeypatch):
+    from quontra_api.marketdata.yahoo import YahooAdapter
+
+    async def fake_chart(self, yahoo_symbol, interval, range_):
+        return {
+            "timestamp": [1_700_000_000, 1_700_086_400, 1_700_172_800],
+            "indicators": {
+                "quote": [{
+                    "open": [1.0, 1.1, 0.0],
+                    "high": [1.05, 1.12, 2.0],
+                    "low": [0.95, 1.105, 1.0],
+                    "close": [1.1, 1.09, 1.0],
+                    "volume": [10, 20, 30],
+                }]
+            },
+        }
+
+    monkeypatch.setattr(YahooAdapter, "_chart", fake_chart)
+    adapter = YahooAdapter(Market.FOREX)
+    candles = asyncio.run(adapter.get_candles("EUR/USD", "1D", limit=10))
+    # row 1: high below close -> clamped up; row 2: low above close -> clamped
+    # down; row 3: zero price -> dropped instead of poisoning the series
+    assert len(candles) == 2
+    assert candles[0].high == 1.1
+    assert candles[0].low == 0.95
+    assert candles[1].low == 1.09
+    assert candles[1].high == 1.12
+    validate_candles(candles, "1D", allow_stale=True)
+
+
 # ---------------------------------------------------------------- channels
 def test_channels_deliver_disabled_returns_empty():
     import asyncio
@@ -266,6 +296,29 @@ def test_hyperliquid_parse_candles():
     assert candles[0].volume == 1234.5
     # ascending order
     assert candles[0].time < candles[1].time
+
+
+def test_hyperliquid_display_timeframes_map_to_native_intervals():
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode())
+        seen.append(body["req"]["interval"])
+        return httpx.Response(200, json=[
+            {"t": 1_700_000_000_000, "o": "100", "h": "110", "l": "95",
+             "c": "105", "v": "1"},
+        ])
+
+    async def run():
+        adapter = HyperliquidAdapter("https://x", "wss://x")
+        adapter._client = make_hl_client(handler)
+        await adapter.get_candles("BTC", "1D", limit=10)
+        await adapter.get_candles("BTC", "1W", limit=10)
+        await adapter.get_candles("BTC", "1m", limit=10)
+        await adapter.close()
+
+    asyncio.run(run())
+    assert seen == ["1d", "1w", "1m"]
 
 
 def test_hyperliquid_malformed_candles_skipped_not_faked():

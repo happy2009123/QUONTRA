@@ -227,10 +227,15 @@ class YahooAdapter(MarketDataAdapter):
                 cl = closes[i]
                 if o is None or h is None or lo is None or cl is None:
                     continue
+                o, h, lo, cl = float(o), float(h), float(lo), float(cl)
+                if o <= 0 or h <= 0 or lo <= 0 or cl <= 0:
+                    continue
+                h = max(h, o, cl)
+                lo = min(lo, o, cl)
                 v = vols[i] if i < len(vols) and vols[i] is not None else 0.0
                 candles.append(
-                    Candle(time=int(t), open=float(o), high=float(h),
-                           low=float(lo), close=float(cl), volume=float(v))
+                    Candle(time=int(t), open=o, high=h, low=lo, close=cl,
+                           volume=float(v))
                 )
             except (IndexError, TypeError, ValueError):
                 continue

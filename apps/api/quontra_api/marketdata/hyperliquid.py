@@ -32,6 +32,8 @@ from .base import (
     Quote,
 )
 
+_HL_INTERVAL: dict[str, str] = {"1D": "1d", "1W": "1w"}
+
 
 class HyperliquidAdapter(MarketDataAdapter):
     market = Market.CRYPTO
@@ -111,6 +113,7 @@ class HyperliquidAdapter(MarketDataAdapter):
         seconds = TIMEFRAME_SECONDS.get(timeframe)
         if seconds is None:
             raise MarketDataError(f"Unsupported timeframe: {timeframe}")
+        hl_interval = _HL_INTERVAL.get(timeframe, timeframe)
         now = int(time.time() * 1000)
         interval_ms = seconds * 1000
         # one snapshot returns at most ~5000 candles — page backwards for deep
@@ -124,7 +127,7 @@ class HyperliquidAdapter(MarketDataAdapter):
                 "type": "candleSnapshot",
                 "req": {
                     "coin": symbol,
-                    "interval": timeframe,
+                    "interval": hl_interval,
                     "startTime": max(end_ms - interval_ms * page_size, 0),
                     "endTime": end_ms,
                 },

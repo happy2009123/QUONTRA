@@ -1,8 +1,9 @@
 # QUONTRA — Development Status
 
 AI-powered multi-market trading intelligence platform.
-Last verified: full `next build` passes (exit 0), `npm run lint` passes (0 errors),
-backend `pytest tests -q` → **101 passed**.
+Last verified: full `next build` passes (exit 0), `npm run lint` passes (0 errors,
+12 advisory warnings), backend `pytest tests -q` → **116 passed**.
+Live deployments verified: `web-jfco.vercel.app` + `quontra.onrender.com`.
 
 ---
 
@@ -18,11 +19,11 @@ backend `pytest tests -q` → **101 passed**.
 - `.env.example` pattern (see Environment section); no secrets committed
 - App shell: responsive sidebar + mobile bottom nav (`components/nav.tsx`), root `layout.tsx`, landing `page.tsx`, `/login`, `/register`
 
-### Phase 2 — Market data ✅ COMPLETED (Hyperliquid) / 🟡 PROVIDER-GATED (India, Forex)
+### Phase 2 — Market data ✅ COMPLETED (Hyperliquid + keyless Yahoo for India/Forex)
 - `quontra_api/marketdata/base.py` (`Candle`, `Quote`, `Instrument`, `MarketDataError`, `DataNotConfigured`, `MarketStatus`)
-- `hyperliquid.py`: REST `POST /info` `metaAndAssetCtxs`, `candleSnapshot`, `l2Book`; WS `subscribe` + reconnect; dynamic instrument discovery incl. `xyz:` namespace; no hardcoded symbol list; `XYZ100`-class instruments supported
-- `india.py` (`IndiaAdapter`): provider-gated; honest **503 `DATA_NOT_CONFIGURED`** when no `INDIA_PROVIDER`+`INDIA_API_KEY`; real candles/quotes only from a connected authorized provider; **never fabricates data**; honest `market_status` for NSE hours/weekends/holidays
-- `forex.py` (`ForexAdapter`): provider-gated same way (`FOREX_PROVIDER`+`FOREX_API_KEY`); honest freshness; sessions-aware status
+- `hyperliquid.py`: REST `POST /info` `metaAndAssetCtxs`, `candleSnapshot`, `l2Book`; WS `subscribe` + reconnect; dynamic instrument discovery incl. `xyz:` namespace; no hardcoded symbol list; `XYZ100`-class instruments supported; display timeframes `1D`/`1W` mapped to native `1d`/`1w`
+- `yahoo.py` (`YahooAdapter`): default provider for India + Forex (keyless, `INDIA_PROVIDER`/`FOREX_PROVIDER` empty → yahoo); India symbols `^NSEI`-class + `.NS` equities, forex `{PAIR}=X`; `2h`/`4h`/`1W`/`3m` aggregated from base intervals; OHLC rows repaired (clamped) and non-positive rows dropped before validation; honest NSE/FX session status
+- `india.py` / `forex.py` (legacy credentialed adapters): used when `INDIA_PROVIDER`/`FOREX_PROVIDER` name an authorized provider; honest **503 `DATA_NOT_CONFIGURED`** only if configured provider is unavailable; **never fabricates data**
 - `marketdata/__init__.py` `MarketDataService`: routing, `validate_candles` (OHLC sanity, monotonic ordering, gap/freshness reporting → `DATA_STALE`, `DATA_MISSING`, `MARKET_CLOSED` handling)
 - API routes: `GET /api/markets/{market}/instruments|status|candles|quote`, `POST /api/analyze`
 - `ws.py` `ConnectionManager` (`/ws/market`), subscribe/unsubscribe, live ticks, 15s heartbeat with `stale` flags, disconnect cleanup; upstream provider streams reconnect
@@ -107,6 +108,8 @@ backend `pytest tests -q` → **101 passed**.
 - **Deep-history backtests**: Hyperliquid candles paginate up to 20k bars; `bars` param on `POST /api/backtest` (500–20000, default 2000); backtest UI offers 1k/2k/5k (5k ≈ 1 min — the engine is O(n²) by design: no look-ahead, per-bar recompute).
 - **CI**: `.github/workflows/ci.yml` runs pytest (Python 3.12) + eslint + `next build` on every push/PR to `main`.
 - **Keyless multi-market**: `YahooAdapter` powers India + Forex out of the box; closed-session freshness is relaxed only when the market reports closed (crypto 24/7 path unchanged).
+- **Session auth hardening**: Supabase signs user session tokens with **ES256** — `auth.py` dispatches on the JWT alg (HS256 via `SUPABASE_JWT_SECRET`; ES256/RS256 via cached JWKS from `/auth/v1/.well-known/jwks.json`, `audience=authenticated`), fixing the login/dashboard 401 loop. Frontend `request()` retries token hydration, refreshes once on 401, and a 10s sessionStorage bounce-guard clears the session instead of redirect-looping; `/login` shows the backend's rejection reason.
+- **Market-data 502 fixes**: Hyperliquid display timeframes `1D`/`1W` map to native `1d`/`1w` intervals; Yahoo FX rows with `high < max(open,close)` or `low > min(open,close)` are clamped and non-positive rows dropped — all 10 timeframes × 3 markets now return 200 live.
 
 ---
 
@@ -115,7 +118,7 @@ backend `pytest tests -q` → **101 passed**.
 - **Not financial advice.** Signals, backtests, paper results, confidence scores, AI explanations are informational/educational. Past performance ≠ future results. A deterministic rule can be wrong; markets are noisy.
 - **Not guaranteed profitability.** No claims of reliable/unproven edge; confidence is derived from measurable conditions; no fabricated numbers.
 - **No live-trading guarantees.** Data freshness, provider availability, and market closure are surfaced honestly; no signal on invalid/stale data; no execution guarantee.
-- **Crypto (Hyperliquid)** works keyless over public REST+WS. India/Forex require configured authorized providers. `XYZ100`/`xyz:` instruments come from provider metadata.
+- **Crypto (Hyperliquid)** works keyless over public REST+WS. India/Forex run keyless via Yahoo Finance by default; credentialed providers (upstox/kite/dhan, twelvedata/polygon) are optional upgrades. `XYZ100`/`xyz:` instruments come from provider metadata.
 - **AI is explanation-only**, not a signal source, and never asserts verified facts it wasn't given.
 
 ---
@@ -123,11 +126,10 @@ backend `pytest tests -q` → **101 passed**.
 ## Verified end-to-end (this session)
 
 - `npm run build` (Turbopack) in `apps/web` → exit 0; routes include `/reset-password`.
-- `npm run lint` → exit 0; 0 errors (12 advisory warnings).
-- `python -m pytest tests -q` in `apps/api` → **111 passed**.
-- Live Yahoo checks: `NIFTY50/EUR-USD` candles through the full validation path, quotes, session status, 16+16 instruments; Hyperliquid deep backtest (5000 bars) ran end-to-end.
-- `GET /health`, `GET /api/strategies` (count 31) verified.
-- `package-lock.json` repaired (41 broken entries); `@supabase/ssr` added; `npm install` clean.
+- `npm run lint` → exit 0; 0 errors (12 advisory warnings, all fetch-in-effect style).
+- `python -m pytest tests -q` in `apps/api` → **116 passed**.
+- Live probes: candles 200 for all 10 timeframes across crypto/india/forex (incl. previously-failing crypto `1D`/`1W` and forex `EUR/USD 1D`), quotes, session status, 759/16/16 instruments, strategies count 31, `/health` reports yahoo providers + `database:connected`.
+- CI green on `7bdf281` (Linux native-binaries install step works around the win32-only lockfile).
 
 ---
 

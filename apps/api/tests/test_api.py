@@ -199,3 +199,79 @@ def test_rate_limit_returns_429():
     finally:
         app_module.md_service.adapters["crypto"] = orig
         _rate.clear()
+
+
+def _es256_token(sub: str = "user-es256"):
+    import time as _time
+
+    import jwt as pyjwt
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    private_key = ec.generate_private_key(ec.SECP256R1())
+    now = int(_time.time())
+    token = pyjwt.encode(
+        {
+            "sub": sub,
+            "aud": "authenticated",
+            "email": f"{sub}@example.com",
+            "role": "authenticated",
+            "iat": now,
+            "exp": now + 3600,
+        },
+        private_key,
+        algorithm="ES256",
+    )
+    return token, private_key.public_key()
+
+
+class _FakeJWKS:
+    def __init__(self, public_key):
+        self._public_key = public_key
+
+    def get_signing_key_from_jwt(self, _token):
+        class _Key:
+            pass
+
+        k = _Key()
+        k.key = self._public_key
+        return k
+
+
+def test_es256_session_token_accepted(client, monkeypatch):
+    # Supabase signs user sessions with the project's ES256 key — must verify
+    from quontra_api import auth as auth_mod
+
+    token, public_key = _es256_token()
+    monkeypatch.setattr(auth_mod, "_get_jwks_client", lambda: _FakeJWKS(public_key))
+    r = client.get("/api/signals", headers={"Authorization": f"Bearer {token}"})
+    assert r.status_code == 200
+    assert r.json()["count"] == 0
+
+
+def test_es256_token_wrong_key_rejected(client, monkeypatch):
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    from quontra_api import auth as auth_mod
+
+    token, _ = _es256_token()
+    other_pub = ec.generate_private_key(ec.SECP256R1()).public_key()
+    monkeypatch.setattr(auth_mod, "_get_jwks_client", lambda: _FakeJWKS(other_pub))
+    r = client.get("/api/signals", headers={"Authorization": f"Bearer {token}"})
+    assert r.status_code == 401
+
+
+def test_unsupported_alg_rejected(client):
+    import base64
+    import json
+
+    def b64(obj) -> str:
+        raw = json.dumps(obj, separators=(",", ":")).encode()
+        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+    forged = (
+        f"{b64({'alg': 'HS512', 'typ': 'JWT'})}."
+        f"{b64({'sub': 'x', 'aud': 'authenticated', 'exp': 4102444800})}.sig"
+    )
+    r = client.get("/api/signals", headers={"Authorization": f"Bearer {forged}"})
+    assert r.status_code == 401
+    assert "HS512" in r.json()["detail"]

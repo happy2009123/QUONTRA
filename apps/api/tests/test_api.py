@@ -201,6 +201,27 @@ def test_rate_limit_returns_429():
         _rate.clear()
 
 
+def test_rate_limit_keys_on_last_forwarded_for_hop():
+    from fastapi.testclient import TestClient
+    from main import RATE_LIMIT, _rate
+
+    _rate.clear()
+    try:
+        with TestClient(app) as c:
+            spoofed = {"X-Forwarded-For": "9.9.9.9, 10.0.0.1"}
+            for _ in range(RATE_LIMIT):
+                r = c.get("/api/strategies", headers=spoofed)
+                assert r.status_code == 200
+            # same trusted hop (spoofed prefix ignored) shares the bucket
+            r = c.get("/api/strategies", headers={"X-Forwarded-For": "10.0.0.1"})
+            assert r.status_code == 429
+            # a different client still has its own bucket
+            r = c.get("/api/strategies", headers={"X-Forwarded-For": "10.0.0.2"})
+            assert r.status_code == 200
+    finally:
+        _rate.clear()
+
+
 def _es256_token(sub: str = "user-es256"):
     import time as _time
 

@@ -40,8 +40,10 @@ export default function Watchlist({ market, onMarketChange, selected, onSelect }
   const [search, setSearch] = useState("");
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reqIdRef = useRef(0);
 
   const load = useCallback(async () => {
+    const reqId = ++reqIdRef.current;
     setLoading(true);
     setError(null);
     try {
@@ -49,6 +51,7 @@ export default function Watchlist({ market, onMarketChange, selected, onSelect }
         fetchInstruments(market),
         fetchMarketStatus(market).catch(() => null),
       ]);
+      if (reqId !== reqIdRef.current) return;
       setInstruments(inst.instruments);
       setStatus(st);
       // fetch initial quotes for visible instruments (REST snapshot)
@@ -71,14 +74,16 @@ export default function Watchlist({ market, onMarketChange, selected, onSelect }
           }
         })
       );
+      if (reqId !== reqIdRef.current) return;
       const map: Record<string, QuoteRow> = {};
       for (const e of entries) if (e) map[e[0]] = e[1];
       setQuotes(map);
     } catch (e) {
+      if (reqId !== reqIdRef.current) return;
       setError(e instanceof Error ? e.message : "Failed to load instruments");
       setInstruments([]);
     } finally {
-      setLoading(false);
+      if (reqId === reqIdRef.current) setLoading(false);
     }
   }, [market]);
 
@@ -144,6 +149,10 @@ export default function Watchlist({ market, onMarketChange, selected, onSelect }
         /* noop */
       }
     };
+    // `market` is intentionally not a dep: the socket is keyed by `instruments`,
+    // which is replaced wholesale whenever the market changes (load() always
+    // sets a fresh array), so the closure market is always the matching one.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [instruments]);
 
   const filtered = search

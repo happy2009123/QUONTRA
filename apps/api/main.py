@@ -238,13 +238,26 @@ RATE_WINDOW = 60.0
 
 
 def check_rate(request: Request) -> None:
-    ip = request.client.host if request.client else "unknown"
+    # Behind Render's proxy request.client.host is the proxy itself — key on the
+    # last X-Forwarded-For hop (appended by the trusted proxy) so each real
+    # client gets its own bucket and spoofed headers cannot bypass the limit.
+    xff = request.headers.get("x-forwarded-for")
+    if xff:
+        ip = xff.split(",")[-1].strip() or "unknown"
+    elif request.client:
+        ip = request.client.host
+    else:
+        ip = "unknown"
     now = time.time()
     hits = [t for t in _rate.get(ip, []) if now - t < RATE_WINDOW]
     if len(hits) >= RATE_LIMIT:
         raise HTTPException(status_code=429, detail="Rate limit exceeded")
     hits.append(now)
     _rate[ip] = hits
+    if len(_rate) > 10_000:
+        cutoff = now - RATE_WINDOW
+        for stale in [k for k, v in _rate.items() if not v or v[-1] < cutoff]:
+            _rate.pop(stale, None)
 
 
 # ------------------------------------------------------------------- models

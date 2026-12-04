@@ -393,9 +393,9 @@ export default function PriceChart({
   }, [analysis]);
 
   // --------------------------------------------------------- staleness tick
-  const [, forceTick] = useState(0);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
-    const t = setInterval(() => forceTick((x) => x + 1), 15_000);
+    const t = setInterval(() => setNowMs(Date.now()), 15_000);
     return () => clearInterval(t);
   }, []);
 
@@ -415,7 +415,7 @@ export default function PriceChart({
     return () => document.removeEventListener("fullscreenchange", onFs);
   }, []);
 
-  const age = status.lastUpdateMs ? Date.now() - status.lastUpdateMs : null;
+  const age = status.lastUpdateMs ? nowMs - status.lastUpdateMs : null;
 
   return (
     <div className="flex h-full min-h-0 flex-col rounded-lg border border-border bg-panel">

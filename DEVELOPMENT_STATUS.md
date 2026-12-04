@@ -2,7 +2,7 @@
 
 AI-powered multi-market trading intelligence platform.
 Last verified: full `next build` passes (exit 0), `npm run lint` passes (0 errors,
-12 advisory warnings), backend `pytest tests -q` → **116 passed**.
+10 advisory warnings), backend `pytest tests -q` → **117 passed**.
 Live deployments verified: `web-jfco.vercel.app` + `quontra.onrender.com`.
 
 ---
@@ -95,7 +95,7 @@ Live deployments verified: `web-jfco.vercel.app` + `quontra.onrender.com`.
 | Real-money broker execution | **Not included.** Paper trading only. Real trading would require explicit authorized broker API integration + user authorization + risk controls. |
 | `middleware` → `proxy` | Next.js 16 prints a **deprecation warning** for `middleware` convention (suggests rename to `proxy`); currently still supported, build passes. Not an error. |
 | Empty `packages/*` | `packages/{indicators,market-data,strategies}` are empty scaffolding; all logic is in `apps/api`. No build impact. |
-| ESLint | 12 advisory warnings (`react-hooks/set-state-in-effect`, `react-hooks/purity`, `react-hooks/exhaustive-deps`, `no-location-assign-relative-destination`); **0 errors**. Not blocking. |
+| ESLint | 10 advisory warnings (`react-hooks/set-state-in-effect` ×9 — standard fetch-in-effect pattern; `no-location-assign-relative-destination` ×1 — correct for the non-React auth-bounce module); **0 errors**. Not blocking. |
 
 ---
 
@@ -110,6 +110,8 @@ Live deployments verified: `web-jfco.vercel.app` + `quontra.onrender.com`.
 - **Keyless multi-market**: `YahooAdapter` powers India + Forex out of the box; closed-session freshness is relaxed only when the market reports closed (crypto 24/7 path unchanged).
 - **Session auth hardening**: Supabase signs user session tokens with **ES256** — `auth.py` dispatches on the JWT alg (HS256 via `SUPABASE_JWT_SECRET`; ES256/RS256 via cached JWKS from `/auth/v1/.well-known/jwks.json`, `audience=authenticated`), fixing the login/dashboard 401 loop. Frontend `request()` retries token hydration, refreshes once on 401, and a 10s sessionStorage bounce-guard clears the session instead of redirect-looping; `/login` shows the backend's rejection reason.
 - **Market-data 502 fixes**: Hyperliquid display timeframes `1D`/`1W` map to native `1d`/`1w` intervals; Yahoo FX rows with `high < max(open,close)` or `low > min(open,close)` are clamped and non-positive rows dropped — all 10 timeframes × 3 markets now return 200 live.
+- **Rate-limit keying hardened**: `check_rate` now keys on the **last** `X-Forwarded-For` hop (proxy-appended) instead of `request.client.host`, so each real client gets its own 120 req/min bucket behind Render's proxy and spoofed headers cannot bypass the limit; the in-process counter map is also purged when it exceeds 10k entries. All public market endpoints already called `check_rate`.
+- **Next 16 `middleware` → `proxy`**: `src/middleware.ts` renamed to `src/proxy.ts` (`export function proxy` + config) — the file convention Next16 deprecates middleware in favor of; verified locally: `/dashboard` → `307 /login?next=%2Fdashboard`, PKCE `?code=` strip works, no deprecation warning.
 
 ---
 
@@ -126,9 +128,10 @@ Live deployments verified: `web-jfco.vercel.app` + `quontra.onrender.com`.
 ## Verified end-to-end (this session)
 
 - `npm run build` (Turbopack) in `apps/web` → exit 0; routes include `/reset-password`.
-- `npm run lint` → exit 0; 0 errors (12 advisory warnings, all fetch-in-effect style).
-- `python -m pytest tests -q` in `apps/api` → **116 passed**.
+- `npm run lint` → exit 0; 0 errors (10 advisory warnings, documented above).
+- `python -m pytest tests -q` in `apps/api` → **117 passed** (incl. ES256 session-token tests and XFF rate-limit keying tests).
 - Live probes: candles 200 for all 10 timeframes across crypto/india/forex (incl. previously-failing crypto `1D`/`1W` and forex `EUR/USD 1D`), quotes, session status, 759/16/16 instruments, strategies count 31, `/health` reports yahoo providers + `database:connected`.
+- **Automated e2e battery** (`quontra_e2e.py`): 29/29 unauthenticated checks pass — full market surface, auth enforcement (401), all 10 frontend routes (public 200, protected `307 → /login?next=…`), WS live quote, HS256 anon key. The **authenticated battery** (paper/analyze/backtest/signals/monitors/channels) is blocked until the test user `quontra.e2e@gmail.com` is confirmed in Supabase Dashboard → Authentication → Users (email confirmation is on; anonymous sign-ins disabled). After confirming, run `python quontra_e2e.py` to complete it — session tokens are ES256, exercising the JWKS auth path end-to-end.
 - CI green on `7bdf281` (Linux native-binaries install step works around the win32-only lockfile).
 
 ---

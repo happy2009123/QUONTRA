@@ -78,21 +78,44 @@ class StructureState:
 
 def find_swings(candles: list[Candle], lookback: int = 2) -> tuple[list[SwingPoint], list[SwingPoint]]:
     """Pivot highs/lows with `lookback` bars on each side (confirmed only,
-    so the last `lookback` bars are never counted as pivots)."""
+    so the last `lookback` bars are never counted as pivots).
+
+    Algebraically identical to the original genexpr version but allocates no
+    generators: a pivot exists iff the bar is the unique-or-tied max (min) of
+    all other bars in the window AND strictly beyond both side bars.
+    """
     highs: list[SwingPoint] = []
     lows: list[SwingPoint] = []
     n = len(candles)
-    for i in range(lookback, n - lookback):
-        window = candles[i - lookback : i + lookback + 1]
-        if candles[i].high >= max(c.high for c in window):
-            # strict: not equal on both sides to avoid flat-line false pivots
-            if candles[i].high > max(candles[i - lookback].high, candles[i + lookback].high) or \
-               candles[i].high > max(candles[j].high for j in range(i - lookback, i + lookback + 1) if j != i):
-                highs.append(SwingPoint(i, candles[i].high, "high", candles[i].time))
-        if candles[i].low <= min(c.low for c in window):
-            if candles[i].low < min(candles[i - lookback].low, candles[i + lookback].low) or \
-               candles[i].low < min(candles[j].low for j in range(i - lookback, i + lookback + 1) if j != i):
-                lows.append(SwingPoint(i, candles[i].low, "low", candles[i].time))
+    lb = lookback
+    if lb < 1:
+        # historic behaviour: max() over an empty generator raises
+        raise ValueError("max() arg is an empty sequence")
+    for i in range(lb, n - lb):
+        a = i - lb
+        b = i + lb + 1
+        omax: float | None = None  # max high over j != i
+        omin: float | None = None  # min low over j != i
+        for j in range(a, b):
+            if j == i:
+                continue
+            c = candles[j]
+            h = c.high
+            if omax is None or h > omax:
+                omax = h
+            l = c.low
+            if omin is None or l < omin:
+                omin = l
+        ca = candles[a]
+        cb = candles[b - 1]
+        smax = ca.high if ca.high > cb.high else cb.high
+        smin = ca.low if ca.low < cb.low else cb.low
+        hi = candles[i].high
+        if hi >= omax and hi > smax:
+            highs.append(SwingPoint(i, hi, "high", candles[i].time))
+        lo = candles[i].low
+        if lo <= omin and lo < smin:
+            lows.append(SwingPoint(i, lo, "low", candles[i].time))
     return highs, lows
 
 
@@ -138,6 +161,10 @@ def analyze_structure(candles: list[Candle], lookback: int = 2) -> StructureStat
     last_high: SwingPoint | None = None
     last_low: SwingPoint | None = None
     current_dir = "neutral"
+    # swing advances when i - lookback equals the pivot index — O(1) dict
+    # lookups instead of scanning every swing on every bar
+    highs_by_idx = {h.index: h for h in highs}
+    lows_by_idx = {l.index: l for l in lows}
     for i, c in enumerate(candles):
         if last_high and c.close > last_high.price:
             kind = "BOS" if current_dir in ("neutral", "bullish") else "CHOCH"
@@ -152,12 +179,12 @@ def analyze_structure(candles: list[Candle], lookback: int = 2) -> StructureStat
             )
             current_dir = "bearish"
         # advance swing references as pivots confirm
-        for h in highs:
-            if h.index == i - lookback:
-                last_high = h
-        for l in lows:
-            if l.index == i - lookback:
-                last_low = l
+        h = highs_by_idx.get(i - lookback)
+        if h is not None:
+            last_high = h
+        l = lows_by_idx.get(i - lookback)
+        if l is not None:
+            last_low = l
 
     if state.events:
         state.last_event = state.events[-1]
@@ -227,16 +254,33 @@ def find_fvgs(candles: list[Candle], min_gap_atr_mult: float = 0.0) -> list[FVG]
             fvgs.append(
                 FVG(i - 1, c2.time, "bearish", top=c1.low, bottom=c3.high)
             )
-    # mitigation: later price trades back through the gap
-    for g in fvgs:
-        for j in range(g.index + 3, len(candles)):
+    # mitigation: later price trades back through the gap.
+    # Boolean-only: equivalent to scanning forward for the first crossing bar,
+    # so a suffix min of lows / suffix max of highs answers every gap in O(1).
+    n = len(candles)
+    if n:
+        min_low = [0.0] * n
+        max_high = [0.0] * n
+        mn = candles[n - 1].low
+        mx = candles[n - 1].high
+        for j in range(n - 1, -1, -1):
             c = candles[j]
-            if g.kind == "bullish" and c.low <= g.bottom:
-                g.mitigated = True
-                break
-            if g.kind == "bearish" and c.high >= g.top:
-                g.mitigated = True
-                break
+            if c.low < mn:
+                mn = c.low
+            min_low[j] = mn
+            if c.high > mx:
+                mx = c.high
+            max_high[j] = mx
+        for g in fvgs:
+            s = g.index + 3
+            if s >= n:
+                continue
+            if g.kind == "bullish":
+                if min_low[s] <= g.bottom:
+                    g.mitigated = True
+            else:
+                if max_high[s] >= g.top:
+                    g.mitigated = True
     return fvgs
 
 
@@ -281,25 +325,66 @@ def find_order_blocks(candles: list[Candle], displacement_atr_mult: float = 1.5)
                         low=candles[j].low,
                     )
                 )
-    for ob in obs:
-        for j in range(ob.index + 2, len(candles)):
-            c = candles[j]
-            if ob.kind == "bullish" and c.close < ob.low:
-                ob.mitigated = True
-                break
-            if ob.kind == "bearish" and c.close > ob.high:
-                ob.mitigated = True
-                break
+    # mitigation via suffix min/max of closes — O(n) prep, O(1) per block,
+    # identical boolean result to scanning forward from each block
+    n = len(candles)
+    if n:
+        min_close = [0.0] * n
+        max_close = [0.0] * n
+        mn = candles[n - 1].close
+        mx = candles[n - 1].close
+        for j in range(n - 1, -1, -1):
+            cl = candles[j].close
+            if cl < mn:
+                mn = cl
+            min_close[j] = mn
+            if cl > mx:
+                mx = cl
+            max_close[j] = mx
+        for ob in obs:
+            s = ob.index + 2
+            if s >= n:
+                continue
+            if ob.kind == "bullish":
+                if min_close[s] <= ob.low:
+                    ob.mitigated = True
+            else:
+                if max_close[s] >= ob.high:
+                    ob.mitigated = True
     return obs
 
 
 def liquidity_sweeps(candles: list[Candle], lookback: int = 20) -> list[dict]:
     """Bars whose wick takes out a prior swing extreme then closes back inside —
-    a classic liquidity grab / stop hunt."""
+    a classic liquidity grab / stop hunt.
+
+    Sliding-window max/min via monotonic deques: identical values to the
+    original per-bar max/min over `candles[i-lookback:i]`, O(n) total.
+    """
     sweeps: list[dict] = []
-    for i in range(lookback, len(candles)):
-        prior_high = max(c.high for c in candles[i - lookback : i])
-        prior_low = min(c.low for c in candles[i - lookback : i])
+    n = len(candles)
+    if n <= lookback:
+        return sweeps
+    from collections import deque
+
+    hi_q: deque[int] = deque()  # indices, decreasing highs
+    lo_q: deque[int] = deque()  # indices, increasing lows
+    # seed window [0, lookback) serving i = lookback
+    for j in range(lookback):
+        c = candles[j]
+        while hi_q and candles[hi_q[-1]].high <= c.high:
+            hi_q.pop()
+        hi_q.append(j)
+        while lo_q and candles[lo_q[-1]].low >= c.low:
+            lo_q.pop()
+        lo_q.append(j)
+    for i in range(lookback, n):
+        while hi_q and hi_q[0] < i - lookback:
+            hi_q.popleft()
+        while lo_q and lo_q[0] < i - lookback:
+            lo_q.popleft()
+        prior_high = candles[hi_q[0]].high
+        prior_low = candles[lo_q[0]].low
         c = candles[i]
         if c.high > prior_high and c.close < prior_high:
             sweeps.append(
@@ -309,6 +394,13 @@ def liquidity_sweeps(candles: list[Candle], lookback: int = 20) -> list[dict]:
             sweeps.append(
                 {"index": i, "time": c.time, "kind": "buy-side", "level": prior_low}
             )
+        # c joins the window for i+1
+        while hi_q and candles[hi_q[-1]].high <= c.high:
+            hi_q.pop()
+        hi_q.append(i)
+        while lo_q and candles[lo_q[-1]].low >= c.low:
+            lo_q.pop()
+        lo_q.append(i)
     return sweeps
 
 

@@ -138,8 +138,14 @@ class BacktestEngine:
         # equity mark per closed bar (for drawdown/curve)
         equity_curve: list[dict[str, Any]] = []
 
+        # shared append-only window — identical content to candles[:i + 1]
+        # every bar, but O(1) growth instead of rebuilding the slice each iteration.
+        # Pre-seeded with the warmup prefix so bar i sees the full history.
+        window: list[Candle] = list(candles[: cfg.warmup])
+
         for i in range(cfg.warmup, len(candles)):
             bar = candles[i]
+            window.append(bar)
             prev = candles[i - 1]
 
             # --- manage open position against this bar's range (conservative) ---
@@ -191,51 +197,54 @@ class BacktestEngine:
                     position = None
 
             # --- generate signal from history strictly up to bar i ---
-            window = candles[: i + 1]
-            ctx = StrategyContext(
-                candles=window,
-                timeframe=timeframe,
-                symbol="bt",
-                market="crypto",
-                params=params,
-                existing_position=position["side"] if position else None,
-                last_price=bar.close,
-            )
-            sr = run_strategy(strategy_key, ctx)
+            # `sr` is consumed exclusively by the entry block below, so while a
+            # position is open the strategy evaluation is skipped entirely —
+            # semantics-identical (the result was discarded), far cheaper.
+            if position is None:
+                ctx = StrategyContext(
+                    candles=window,
+                    timeframe=timeframe,
+                    symbol="bt",
+                    market="crypto",
+                    params=params,
+                    existing_position=position["side"] if position else None,
+                    last_price=bar.close,
+                )
+                sr = run_strategy(strategy_key, ctx)
 
-            # --- execute at NEXT bar open (no look-ahead) ---
-            if position is None and sr.direction in (BUY, SELL) and sr.entry is not None \
-                    and sr.stop_loss is not None and sr.targets:
-                if i + 1 < len(candles):
-                    open_bar = candles[i + 1]
-                    side = "long" if sr.direction == BUY else "short"
-                    # entry price = next open with slippage + half-spread
-                    entry = open_bar.open
-                    slip = entry * (cfg.slippage_bps + cfg.spread_bps / 2) / 10_000
-                    entry = entry + slip if side == "long" else entry - slip
-                    stop = sr.stop_loss if sr.direction == BUY else sr.stop_loss
-                    risk_per_unit = abs(entry - stop)
-                    if risk_per_unit <= 0:
-                        continue
-                    risk_amount = equity * cfg.risk_per_trade_pct / 100
-                    qty = risk_amount / risk_per_unit
-                    notional = qty * entry
-                    if notional > equity * 5:  # leverage guard
-                        qty = (equity * 5) / entry
+                # --- execute at NEXT bar open (no look-ahead) ---
+                if sr.direction in (BUY, SELL) and sr.entry is not None \
+                        and sr.stop_loss is not None and sr.targets:
+                    if i + 1 < len(candles):
+                        open_bar = candles[i + 1]
+                        side = "long" if sr.direction == BUY else "short"
+                        # entry price = next open with slippage + half-spread
+                        entry = open_bar.open
+                        slip = entry * (cfg.slippage_bps + cfg.spread_bps / 2) / 10_000
+                        entry = entry + slip if side == "long" else entry - slip
+                        stop = sr.stop_loss if sr.direction == BUY else sr.stop_loss
+                        risk_per_unit = abs(entry - stop)
+                        if risk_per_unit <= 0:
+                            continue
+                        risk_amount = equity * cfg.risk_per_trade_pct / 100
+                        qty = risk_amount / risk_per_unit
                         notional = qty * entry
-                    open_cost = notional * cfg.commission_bps / 10_000
-                    cost_total += open_cost
-                    target = sr.targets[0]
-                    position = {
-                        "side": side,
-                        "entry": entry,
-                        "stop": stop,
-                        "target": target,
-                        "qty": qty,
-                        "notional": notional,
-                        "entry_time": open_bar.time,
-                        "signal_index": i,
-                    }
+                        if notional > equity * 5:  # leverage guard
+                            qty = (equity * 5) / entry
+                            notional = qty * entry
+                        open_cost = notional * cfg.commission_bps / 10_000
+                        cost_total += open_cost
+                        target = sr.targets[0]
+                        position = {
+                            "side": side,
+                            "entry": entry,
+                            "stop": stop,
+                            "target": target,
+                            "qty": qty,
+                            "notional": notional,
+                            "entry_time": open_bar.time,
+                            "signal_index": i,
+                        }
 
             # track equity curve (mark-to-market on close)
             mtm = equity

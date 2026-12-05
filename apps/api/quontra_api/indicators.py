@@ -151,27 +151,57 @@ def bollinger(
     return upper, mid, lower
 
 
+# Incremental ATR memo keyed by (id(candles), period). The backtest engine
+# passes one shared window list that only ever grows by append, so the TRs
+# and the Wilder chain computed for a prefix stay valid forever — each call
+# then only computes the few new bars instead of rescanning the whole window.
+# Bounded FIFO (move-to-end on hit) so transient slices can't grow it unbounded.
+_ATR_MEM: dict[tuple[int, int], tuple] = {}
+
+
 def atr(candles: list[Candle], period: int = 14) -> list[float | None]:
     n = len(candles)
-    out: list[float | None] = [None] * n
     if n < period + 1:
-        return out
-    trs = np.zeros(n)
-    trs[0] = candles[0].high - candles[0].low
+        return [None] * n
+    key = (id(candles), period)
+    ent = _ATR_MEM.pop(key, None)
+    if ent is not None and ent[0] is candles and len(ent[2]) <= n:
+        out, trs = ent[1], ent[2]
+        m = len(trs)
+        if m == 0:
+            trs.append(candles[0].high - candles[0].low)
+            m = 1
+        for i in range(m, n):
+            c = candles[i]
+            p = candles[i - 1]
+            trs.append(
+                max(c.high - c.low, abs(c.high - p.close), abs(c.low - p.close))
+            )
+        mo = len(out)
+        if mo < n:
+            out.extend([None] * (n - mo))
+        if out[period] is None:
+            out[period] = float(np.mean(trs[1 : period + 1]))
+        for i in range(max(mo, period + 1), n):
+            out[i] = (out[i - 1] * (period - 1) + trs[i]) / period
+        _ATR_MEM[key] = (candles, out, trs)
+        return list(out)
+    # full build — bit-identical to the original implementation
+    trs: list[float] = [candles[0].high - candles[0].low]
     for i in range(1, n):
-        tr = max(
-            candles[i].high - candles[i].low,
-            abs(candles[i].high - candles[i - 1].close),
-            abs(candles[i].low - candles[i - 1].close),
-        )
-        trs[i] = tr
-    seed = float(np.mean(trs[1 : period + 1]))
-    out[period] = seed
-    prev = seed
+        c = candles[i]
+        p = candles[i - 1]
+        trs.append(max(c.high - c.low, abs(c.high - p.close), abs(c.low - p.close)))
+    out: list[float | None] = [None] * n
+    out[period] = float(np.mean(trs[1 : period + 1]))
+    prev = out[period]
     for i in range(period + 1, n):
         prev = (prev * (period - 1) + trs[i]) / period
         out[i] = prev
-    return out
+    if len(_ATR_MEM) > 128:
+        _ATR_MEM.pop(next(iter(_ATR_MEM)))
+    _ATR_MEM[key] = (candles, out, trs)
+    return list(out)
 
 
 def vwap(candles: list[Candle]) -> list[float | None]:

@@ -49,6 +49,8 @@ export default function StrategyPanel({
   const strategies = data?.strategies ?? [];
   const categories = data?.categories ?? [];
   const filtered = category ? strategies.filter((s) => s.category === category) : strategies;
+  // cross-market validated strategies float to the top (stable sort keeps order otherwise)
+  const ordered = [...filtered].sort((a, b) => Number(b.recommended) - Number(a.recommended));
   const current = strategies.find((s) => s.key === selected);
 
   // keep the selected strategy inside the active category filter
@@ -131,8 +133,9 @@ export default function StrategyPanel({
           }}
           className="w-full rounded border border-border bg-panel-2 px-2.5 py-2 text-sm outline-none focus:border-gold"
         >
-          {filtered.map((s) => (
+          {ordered.map((s) => (
             <option key={s.key} value={s.key}>
+              {s.recommended ? "★ " : ""}
               {s.category} · {s.name}
             </option>
           ))}
@@ -142,6 +145,11 @@ export default function StrategyPanel({
           <p className="mt-2 text-[11px] leading-relaxed text-muted">
             {current.description}
           </p>
+        )}
+        {current?.recommended && (
+          <span className="mt-2 inline-flex items-center gap-1 rounded border border-gold/40 bg-gold/10 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-gold">
+            ★ Recommended — validated across 5 markets
+          </span>
         )}
 
         <label className="mb-1.5 mt-3 block text-[10px] uppercase tracking-wider text-muted">

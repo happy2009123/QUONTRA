@@ -40,6 +40,11 @@ def test_strategies_endpoint_lists_all(client):
     for s in body["strategies"]:
         assert s["timeframes"]
         assert s["description"]
+        assert isinstance(s["recommended"], bool)
+    # cross-market validated winners are flagged
+    recommended = {s["key"] for s in body["strategies"] if s["recommended"]}
+    assert {"swing", "breaker", "sd", "sma", "swing2"} <= recommended
+    assert len(recommended) <= 10
 
 
 def test_instruments_endpoint(client):

@@ -216,11 +216,14 @@ export default function BacktestPage() {
               {!strategiesLoading && strategies.length === 0 && (
                 <option value={strategy}>{strategyDef?.name ?? strategy}</option>
               )}
-              {strategies.map((s) => (
-                <option key={s.key} value={s.key}>
-                  {s.name}
-                </option>
-              ))}
+              {[...strategies]
+                .sort((a, b) => Number(b.recommended) - Number(a.recommended))
+                .map((s) => (
+                  <option key={s.key} value={s.key}>
+                    {s.recommended ? "★ " : ""}
+                    {s.name}
+                  </option>
+                ))}
             </select>
           </Field>
 

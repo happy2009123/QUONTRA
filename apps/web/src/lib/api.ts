@@ -228,6 +228,7 @@ export interface StrategiesResponse {
     description: string;
     timeframes: Timeframe[];
     default_params: Record<string, unknown>;
+    recommended: boolean;
   }[];
 }
 

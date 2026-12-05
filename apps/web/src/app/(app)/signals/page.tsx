@@ -1,7 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { Activity, Radio, Search, Sparkles, Square } from "lucide-react";
 import SignalCard from "@/components/SignalCard";
+import { useToast } from "@/components/Toast";
+import { Badge, Button, Card, EmptyState, PageHeader, SkeletonRows, StatusDot } from "@/components/ui";
 import {
   fetchSignals,
   runAnalysis,
@@ -16,6 +20,7 @@ import { directionBadge, fmtPrice, fmtTime } from "@/lib/format";
 type Tab = "monitor" | "history";
 
 export default function SignalsPage() {
+  const toast = useToast();
   const [tab, setTab] = useState<Tab>("monitor");
   const [signals, setSignals] = useState<Signal[]>([]);
   const [monitors, setMonitors] = useState<Record<string, unknown>[]>([]);
@@ -24,9 +29,11 @@ export default function SignalsPage() {
   const [filter, setFilter] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [reRunning, setReRunning] = useState(false);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (showSpinner = false) => {
+    if (showSpinner) setLoading(true);
     try {
       const [s, m] = await Promise.all([
         fetchSignals(200),
@@ -43,8 +50,8 @@ export default function SignalsPage() {
   }, []);
 
   useEffect(() => {
-    load();
-    const t = setInterval(load, 20_000);
+    load(true);
+    const t = setInterval(() => load(false), 20_000);
     return () => clearInterval(t);
   }, [load]);
 
@@ -56,101 +63,164 @@ export default function SignalsPage() {
       s.direction.toLowerCase() === filter.toLowerCase()
   );
 
+  const handleStop = async (key: string) => {
+    setBusyKey(key);
+    try {
+      await stopMonitor(key);
+      toast.success("Monitor stopped");
+      await load(false);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Failed to stop monitor";
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleStatus = async (st: string) => {
+    if (!selected) return;
+    try {
+      await updateSignalStatus(selected.id, st);
+      setSelected({ ...selected, status: st as Signal["status"] });
+      toast.success(`Signal marked ${st}`);
+      load(false);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Failed to update status";
+      setError(msg);
+      toast.error(msg);
+    }
+  };
+
+  const handleReRun = async () => {
+    if (!selected) return;
+    setReRunning(true);
+    setDetail(null);
+    try {
+      const result = await runAnalysis({
+        market: selected.market,
+        symbol: selected.symbol ?? selected.instrument,
+        strategy: selected.strategy_key ?? selected.strategy,
+        timeframe: selected.timeframe,
+        include_mtf: true,
+      });
+      setDetail(result);
+      setError(null);
+      toast.success("Live analysis complete");
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Re-analysis failed";
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setReRunning(false);
+    }
+  };
+
   return (
-    <div className="p-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-lg font-semibold">Signals</h1>
-          <p className="text-xs text-muted">
-            Continuous monitoring · recalculation on fresh data · deduplicated records
-          </p>
-        </div>
-        <div className="flex gap-1 rounded border border-border p-1">
-          {(["monitor", "history"] as Tab[]).map((t) => (
-            <button
-              key={t}
-              onClick={() => setTab(t)}
-              className={`rounded px-3 py-1.5 text-xs ${
-                tab === t ? "bg-gold text-black" : "text-muted hover:text-text"
-              }`}
-            >
-              {t === "monitor" ? "Live monitors" : "History"}
-            </button>
-          ))}
-        </div>
-      </div>
+    <div className="space-y-4 p-4 md:p-6">
+      <PageHeader
+        eyebrow="Terminal"
+        title="Signals"
+        description="Continuous monitoring · recalculation on fresh data · deduplicated records"
+        actions={
+          <div className="flex rounded-lg border border-border bg-panel p-1">
+            {(["monitor", "history"] as Tab[]).map((t) => (
+              <button
+                key={t}
+                onClick={() => setTab(t)}
+                className={`rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors ${
+                  tab === t
+                    ? "bg-gold text-black shadow-[0_1px_3px_rgba(0,0,0,0.4)]"
+                    : "text-muted hover:text-text"
+                }`}
+              >
+                {t === "monitor" ? "Live monitors" : "History"}
+              </button>
+            ))}
+          </div>
+        }
+      />
 
       {error && (
-        <div className="mt-3 rounded border border-bear/40 bg-bear/10 px-3 py-2 text-sm text-bear">
+        <div className="rounded-lg border border-bear/40 bg-bear/10 px-3 py-2 text-sm text-bear">
           {error}
         </div>
       )}
 
       {tab === "monitor" && (
-        <div className="mt-4 space-y-3">
-          {monitors.length === 0 && (
-            <div className="rounded-lg border border-dashed border-border bg-panel px-4 py-8 text-center text-sm text-muted">
-              No active monitors. Open the{" "}
-              <a href="/chart" className="text-gold hover:underline">
-                chart terminal
-              </a>{" "}
-              and press “Start live monitoring” to watch a strategy continuously.
-            </div>
+        <div className="space-y-3">
+          {loading && monitors.length === 0 && <SkeletonRows rows={3} />}
+          {!loading && monitors.length === 0 && (
+            <Card>
+              <EmptyState
+                icon={<Radio className="h-4 w-4" />}
+                title="No active monitors"
+                description="Open the chart terminal and press “Start live monitoring” to watch a strategy continuously."
+                action={
+                  <Link href="/chart">
+                    <Button variant="gold" size="sm">
+                      Open chart terminal
+                    </Button>
+                  </Link>
+                }
+              />
+            </Card>
           )}
           {monitors.map((m) => (
             <div
               key={String(m.key)}
-              className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-panel px-4 py-3"
+              className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-panel px-4 py-3"
             >
               <span className="live-dot h-2 w-2 rounded-full bg-bull" />
               <span className="text-sm font-medium">{String(m.symbol)}</span>
-              <span className="rounded border border-border px-1.5 py-0.5 text-[10px] text-muted">
-                {String(m.strategy)}
-              </span>
-              <span className="rounded border border-border px-1.5 py-0.5 text-[10px] text-muted">
-                {String(m.timeframe)}
-              </span>
+              <Badge>{String(m.strategy)}</Badge>
+              <Badge>{String(m.timeframe)}</Badge>
               <span className="text-xs text-muted">
-                last signal: {m.last_direction ? String(m.last_direction) : "none"}
+                last signal:{" "}
+                <span className={m.last_direction === "BUY" ? "text-bull" : m.last_direction === "SELL" ? "text-bear" : ""}>
+                  {m.last_direction ? String(m.last_direction) : "none"}
+                </span>
               </span>
               {m.last_error ? (
                 <span className="text-xs text-bear">data: {String(m.last_error)}</span>
               ) : null}
-              <button
-                onClick={async () => {
-                  try {
-                    await stopMonitor(String(m.key));
-                    load();
-                  } catch (e) {
-                    setError(e instanceof Error ? e.message : "Failed to stop monitor");
-                  }
-                }}
-                className="ml-auto rounded border border-bear/50 px-2.5 py-1 text-[11px] text-bear hover:bg-bear/10"
+              <Button
+                variant="danger"
+                size="sm"
+                className="ml-auto"
+                disabled={busyKey === String(m.key)}
+                onClick={() => handleStop(String(m.key))}
               >
-                stop
-              </button>
+                <Square className="h-3 w-3" />
+                {busyKey === String(m.key) ? "Stopping…" : "Stop"}
+              </Button>
             </div>
           ))}
         </div>
       )}
 
       {tab === "history" && (
-        <div className="mt-4 grid gap-4 lg:grid-cols-5">
+        <div className="grid gap-4 lg:grid-cols-5">
           <div className="lg:col-span-2">
-            <input
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-              placeholder="Filter: symbol, strategy or direction…"
-              className="mb-3 w-full rounded border border-border bg-panel px-3 py-2 text-sm outline-none focus:border-gold"
-            />
+            <div className="relative mb-3">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
+              <input
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+                placeholder="Filter: symbol, strategy or direction…"
+                className="w-full rounded-lg border border-border bg-panel py-2 pl-9 pr-3 text-sm outline-none transition-colors placeholder:text-muted/70 focus:border-gold/70"
+              />
+            </div>
             <div className="max-h-[70vh] space-y-2 overflow-y-auto pr-1">
-              {loading && signals.length === 0 && (
-                <div className="text-xs text-muted">Loading signals…</div>
-              )}
+              {loading && signals.length === 0 && <SkeletonRows rows={6} />}
               {filtered.length === 0 && !loading && (
-                <div className="rounded-lg border border-dashed border-border bg-panel p-6 text-center text-xs text-muted">
-                  No signals match — run an analysis to generate one.
-                </div>
+                <Card>
+                  <EmptyState
+                    icon={<Activity className="h-4 w-4" />}
+                    title="No signals match"
+                    description="Run an analysis from the chart terminal to generate one."
+                  />
+                </Card>
               )}
               {filtered.map((s) => (
                 <button
@@ -161,25 +231,42 @@ export default function SignalsPage() {
                   }}
                   className={`w-full rounded-lg border px-4 py-3 text-left transition-colors ${
                     selected?.id === s.id
-                      ? "border-gold/60 bg-panel-2"
+                      ? "border-gold/60 bg-panel-2 shadow-[0_0_0_1px_rgba(212,175,55,0.15)]"
                       : "border-border bg-panel hover:border-gold/30"
                   }`}
                 >
                   <div className="flex items-center gap-2">
-                    <span className={`rounded border px-2 py-0.5 text-xs font-semibold ${directionBadge(s.direction)}`}>
+                    <span
+                      className={`rounded-md border px-2 py-0.5 text-xs font-semibold ${directionBadge(s.direction)}`}
+                    >
                       {s.direction}
                     </span>
                     <span className="text-sm font-medium">{s.symbol}</span>
-                    <span className="ml-auto text-[10px] text-muted">
+                    <span className="ml-auto font-mono text-[10px] text-muted">
                       {fmtTime(s.created_at)}
                     </span>
                   </div>
-                  <div className="mt-1 flex flex-wrap gap-2 text-[11px] text-muted">
+                  <div className="mt-1.5 flex flex-wrap items-center gap-x-2 text-[11px] text-muted">
                     <span>{s.strategy_name}</span>
-                    <span>· {s.timeframe}</span>
-                    <span>· conf {s.confidence}</span>
-                    {s.entry != null && <span>· {fmtPrice(s.entry)}</span>}
-                    <span className={`ml-auto ${s.status === "active" ? "text-bull" : ""}`}>
+                    <span>·</span>
+                    <span className="font-mono">{s.timeframe}</span>
+                    <span>·</span>
+                    <span>conf {s.confidence}</span>
+                    {s.entry != null && (
+                      <>
+                        <span>·</span>
+                        <span className="font-mono">{fmtPrice(s.entry)}</span>
+                      </>
+                    )}
+                    <span
+                      className={`ml-auto ${
+                        s.status === "active"
+                          ? "text-bull"
+                          : s.status === "invalidated"
+                            ? "text-bear"
+                            : "text-muted"
+                      }`}
+                    >
                       {s.status}
                     </span>
                   </div>
@@ -192,80 +279,62 @@ export default function SignalsPage() {
             {selected ? (
               <div className="space-y-3">
                 <div className="flex flex-wrap gap-2">
-                  <button
-                    onClick={async () => {
-                      setDetail(null);
-                      try {
-                        const result = await runAnalysis({
-                          market: selected.market,
-                          symbol: selected.symbol ?? selected.instrument,
-                          strategy: selected.strategy_key ?? selected.strategy,
-                          timeframe: selected.timeframe,
-                          include_mtf: true,
-                        });
-                        setDetail(result);
-                        setError(null);
-                      } catch (e) {
-                        setError(e instanceof Error ? e.message : "Re-analysis failed");
-                      }
-                    }}
-                    className="rounded bg-gold px-2.5 py-1 text-[11px] font-medium text-black hover:opacity-90"
-                  >
-                    re-run live analysis
-                  </button>
+                  <Button variant="gold" size="sm" disabled={reRunning} onClick={handleReRun}>
+                    <Sparkles className="h-3.5 w-3.5" />
+                    {reRunning ? "Re-analyzing…" : "Re-run live analysis"}
+                  </Button>
                   {["active", "triggered", "invalidated", "expired"].map((st) => (
-                    <button
+                    <Button
                       key={st}
-                      onClick={async () => {
-                        try {
-                          await updateSignalStatus(selected.id, st);
-                          setSelected({ ...selected, status: st as Signal["status"] });
-                          load();
-                        } catch (e) {
-                          setError(e instanceof Error ? e.message : "Failed to update status");
-                        }
-                      }}
-                      className={`rounded border px-2.5 py-1 text-[11px] ${
-                        selected.status === st
-                          ? "border-gold bg-gold/10 text-gold"
-                          : "border-border text-muted hover:text-text"
-                      }`}
+                      size="sm"
+                      variant={selected.status === st ? "gold" : "ghost"}
+                      onClick={() => handleStatus(st)}
                     >
                       mark {st}
-                    </button>
+                    </Button>
                   ))}
                 </div>
 
                 {detail ? (
                   <SignalCard analysis={detail} />
                 ) : (
-                  <div className="rounded-lg border border-border bg-panel px-4 py-6">
-                    <p className="text-sm font-medium">Recorded signal</p>
-                    <div className="mt-3 grid grid-cols-2 gap-3 text-sm sm:grid-cols-3">
+                  <Card title="Recorded signal">
+                    <div className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-3">
                       <Field label="Direction" value={selected.direction} />
                       <Field label="Entry" value={fmtPrice(selected.entry)} />
                       <Field label="Stop loss" value={fmtPrice(selected.stop_loss)} />
-                      <Field label="R:R" value={selected.risk_reward ? `1:${selected.risk_reward}` : "—"} />
+                      <Field
+                        label="R:R"
+                        value={selected.risk_reward ? `1:${selected.risk_reward}` : "—"}
+                      />
                       <Field label="Confidence" value={`${selected.confidence}/100`} />
                       <Field label="Status" value={selected.status} />
                     </div>
                     <div className="mt-3 flex flex-wrap gap-2">
                       {selected.targets.map((t, i) => (
-                        <span key={i} className="rounded border border-bull/40 bg-bull/10 px-2 py-1 text-xs text-bull">
+                        <span
+                          key={i}
+                          className="rounded-md border border-bull/40 bg-bull/10 px-2 py-1 font-mono text-xs text-bull"
+                        >
                           T{i + 1}: {fmtPrice(t)}
                         </span>
                       ))}
                     </div>
-                    <p className="mt-3 text-sm text-text/90">{selected.explanation}</p>
-                    <p className="mt-2 text-xs text-bear">Invalidation: {selected.invalidation}</p>
-                    <p className="mt-3 text-[11px] text-muted">
+                    <p className="mt-3 text-sm leading-relaxed text-text/90">
+                      {selected.explanation}
+                    </p>
+                    <p className="mt-2 text-xs text-bear">
+                      Invalidation: {selected.invalidation}
+                    </p>
+                    <p className="mt-3 flex items-center gap-1.5 text-[11px] text-muted">
+                      <StatusDot tone="muted" />
                       Press a button above to re-run live analysis for this setup.
                     </p>
-                  </div>
+                  </Card>
                 )}
               </div>
             ) : (
-              <div className="flex h-64 items-center justify-center rounded-lg border border-dashed border-border bg-panel text-sm text-muted">
+              <div className="flex h-64 items-center justify-center rounded-xl border border-dashed border-border bg-panel px-4 text-center text-sm text-muted">
                 Select a signal to inspect its recorded conditions
               </div>
             )}
@@ -279,8 +348,8 @@ export default function SignalsPage() {
 function Field({ label, value }: { label: string; value: string | number | null | undefined }) {
   return (
     <div>
-      <div className="text-[10px] uppercase tracking-wider text-muted">{label}</div>
-      <div className="font-mono">{value ?? "—"}</div>
+      <div className="text-[10px] font-medium uppercase tracking-wider text-muted">{label}</div>
+      <div className="mt-0.5 font-mono">{value ?? "—"}</div>
     </div>
   );
 }

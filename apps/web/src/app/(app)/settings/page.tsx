@@ -1,6 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { Bell, Send, Server, SlidersHorizontal } from "lucide-react";
+import { useToast } from "@/components/Toast";
+import { ServiceStatus } from "@/components/ServiceStatus";
+import { Button, Card, Field, PageHeader, SkeletonRows, inputCls } from "@/components/ui";
 import {
   fetchHealth,
   fetchNotifications,
@@ -18,6 +22,7 @@ type Prefs = {
 };
 
 export default function SettingsPage() {
+  const toast = useToast();
   const [health, setHealth] = useState<Record<string, string | number> | null>(null);
   const [healthLoading, setHealthLoading] = useState(true);
   const [notificationCount, setNotificationCount] = useState<number | null>(null);
@@ -27,7 +32,6 @@ export default function SettingsPage() {
     min_confidence: 50,
   });
   const [error, setError] = useState<string | null>(null);
-  const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
 
   const [channels, setChannels] = useState<NotificationChannels | null>(null);
@@ -37,10 +41,9 @@ export default function SettingsPage() {
   const [tgChatId, setTgChatId] = useState("");
   const [whEnabled, setWhEnabled] = useState(false);
   const [whUrl, setWhUrl] = useState("");
-  const [channelsSaved, setChannelsSaved] = useState(false);
-  const [channelsTesting, setChannelsTesting] = useState(false);
+  const [savingChannels, setSavingChannels] = useState(false);
   const [channelsError, setChannelsError] = useState<string | null>(null);
-  const [testResult, setTestResult] = useState<string | null>(null);
+  const [channelsTesting, setChannelsTesting] = useState(false);
 
   useEffect(() => {
     fetchHealth()
@@ -64,26 +67,24 @@ export default function SettingsPage() {
 
   const handleSave = async () => {
     setSaving(true);
-    setSaved(false);
     setError(null);
     try {
       await saveNotificationSettings([prefs]);
-      setSaved(true);
+      toast.success("Notification preferences saved");
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to save");
+      const msg = e instanceof Error ? e.message : "Failed to save";
+      setError(msg);
+      toast.error(msg);
     } finally {
       setSaving(false);
     }
   };
 
   const touchChannels = () => {
-    setSaved(false);
-    setChannelsSaved(false);
     setChannelsError(null);
   };
 
   const handleSaveChannels = async () => {
-    setChannelsSaved(false);
     setChannelsError(null);
     if (tgEnabled && (!tgChatId.trim() || (!tgToken.trim() && !channels?.telegram.has_token))) {
       setChannelsError("Telegram needs a bot token and chat ID.");
@@ -93,7 +94,7 @@ export default function SettingsPage() {
       setChannelsError("Webhook needs a URL.");
       return;
     }
-    setSaving(true);
+    setSavingChannels(true);
     try {
       const updated = await saveNotificationChannels({
         telegram_enabled: tgEnabled,
@@ -104,23 +105,26 @@ export default function SettingsPage() {
       });
       setChannels(updated);
       setTgToken("");
-      setChannelsSaved(true);
+      toast.success("Alert channels saved");
     } catch (e) {
-      setChannelsError(e instanceof Error ? e.message : "Failed to save channels");
+      const msg = e instanceof Error ? e.message : "Failed to save channels";
+      setChannelsError(msg);
+      toast.error(msg);
     } finally {
-      setSaving(false);
+      setSavingChannels(false);
     }
   };
 
   const handleTestChannels = async () => {
     setChannelsTesting(true);
     setChannelsError(null);
-    setTestResult(null);
     try {
       const r = await testNotificationChannels();
-      setTestResult(`Delivered via ${r.delivered.join(", ")}`);
+      toast.success(`Test delivered via ${r.delivered.join(", ")}`);
     } catch (e) {
-      setChannelsError(e instanceof Error ? e.message : "Test failed");
+      const msg = e instanceof Error ? e.message : "Test failed";
+      setChannelsError(msg);
+      toast.error(msg);
     } finally {
       setChannelsTesting(false);
     }
@@ -128,165 +132,128 @@ export default function SettingsPage() {
 
   return (
     <div className="space-y-4 p-4 md:p-6">
-      <div>
-        <h1 className="text-lg font-semibold">Settings</h1>
-        <p className="text-xs text-muted">
-          Configure QUONTRA preferences and monitor notification settings.
-        </p>
-      </div>
+      <PageHeader
+        eyebrow="Account"
+        title="Settings"
+        description="Configure QUONTRA preferences and monitor notification settings."
+      />
 
       {error && (
-        <div className="rounded border border-bear/40 bg-bear/10 px-3 py-2 text-sm text-bear">
+        <div className="rounded-lg border border-bear/40 bg-bear/10 px-3 py-2 text-sm text-bear">
           {error}
         </div>
       )}
 
-      <div className="rounded-lg border border-border bg-panel p-4">
-        <h2 className="text-sm font-medium text-gold">System status</h2>
+      <Card
+        title="System status"
+        description="Backend service health"
+        actions={
+          <Button size="sm" onClick={() => window.location.reload()}>
+            <Server className="h-3.5 w-3.5" />
+            Refresh
+          </Button>
+        }
+      >
         {healthLoading ? (
-          <div className="mt-3 text-sm text-muted">Loading status…</div>
+          <SkeletonRows rows={4} />
         ) : health ? (
-          <div className="mt-3 grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
-            {Object.entries(health).map(([k, v]) => {
-              const sv = String(v);
-              const ok = /ok|ready|live|rest-only/i.test(sv);
-              const bad = /error|not configured|unavailable/i.test(sv);
-              return (
-                <div
-                  key={k}
-                  className="flex items-center justify-between rounded border border-border bg-panel-2 px-3 py-2"
-                >
-                  <span className="uppercase tracking-wider text-muted">
-                    {k.replace(/_/g, " ")}
-                  </span>
-                  <span
-                    className={
-                      bad ? "text-bear" : ok ? "text-bull" : "text-gold"
-                    }
-                  >
-                    {sv}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
+          <ServiceStatus services={health} />
         ) : (
-          <div className="mt-3 text-sm text-muted">
+          <p className="text-sm text-muted">
             Backend unreachable — start the API server to see status.
-          </div>
+          </p>
         )}
-      </div>
+      </Card>
 
-      <div className="rounded-lg border border-border bg-panel p-4">
-        <h2 className="text-sm font-medium text-gold">Notification preferences</h2>
-        <p className="mt-1 text-xs text-muted">
-          Choose which events notify you and the minimum confidence required.
-          {notificationCount !== null &&
-            ` You have ${notificationCount >= 5 ? "5+" : notificationCount} notification${
-              notificationCount === 1 ? "" : "s"
-            }.`}
-        </p>
-
+      <Card
+        title="Notification preferences"
+        description={
+          notificationCount !== null
+            ? `You have ${notificationCount >= 5 ? "5+" : notificationCount} notification${
+                notificationCount === 1 ? "" : "s"
+              }.`
+            : "Choose which events notify you and the minimum confidence required."
+        }
+      >
         <form
           onSubmit={(e) => {
             e.preventDefault();
             handleSave();
           }}
-          className="mt-3 space-y-3"
+          className="space-y-3"
         >
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <label className="block text-[10px] uppercase tracking-wider text-muted">
-              Notification type
+            <Field label="Notification type">
               <select
                 value={prefs.kind}
-                onChange={(e) => {
-                  setSaved(false);
-                  setPrefs({ ...prefs, kind: e.target.value });
-                }}
-                className="mt-1 w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm normal-case text-text outline-none focus:border-gold"
+                onChange={(e) => setPrefs({ ...prefs, kind: e.target.value })}
+                className={inputCls}
               >
                 <option value="signal">Signal</option>
                 <option value="position">Position</option>
                 <option value="system">System</option>
               </select>
-            </label>
+            </Field>
 
-            <label className="block text-[10px] uppercase tracking-wider text-muted">
-              Min confidence (0–100)
+            <Field label="Min confidence (0–100)">
               <input
                 type="number"
                 min="0"
                 max="100"
                 value={prefs.min_confidence}
-                onChange={(e) => {
-                  setSaved(false);
+                onChange={(e) =>
                   setPrefs({
                     ...prefs,
-                    min_confidence: Math.max(
-                      0,
-                      Math.min(100, Number(e.target.value) || 0)
-                    ),
-                  });
-                }}
-                className="mt-1 w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm normal-case text-text outline-none focus:border-gold"
+                    min_confidence: Math.max(0, Math.min(100, Number(e.target.value) || 0)),
+                  })
+                }
+                className={inputCls}
               />
-            </label>
+            </Field>
 
-            <label className="flex flex-col justify-end pb-1 text-[10px] uppercase tracking-wider text-muted">
-              <span className="flex items-center gap-2 normal-case">
-                <input
-                  type="checkbox"
-                  checked={prefs.enabled}
-                  onChange={(e) => {
-                    setSaved(false);
-                    setPrefs({ ...prefs, enabled: e.target.checked });
-                  }}
-                  className="h-4 w-4 accent-[#d4af37]"
-                />
-                Enabled
-              </span>
+            <label className="flex cursor-pointer items-end gap-2 pb-2 text-sm text-text">
+              <input
+                type="checkbox"
+                checked={prefs.enabled}
+                onChange={(e) => setPrefs({ ...prefs, enabled: e.target.checked })}
+                className="h-4 w-4 accent-[#d4af37]"
+              />
+              Enabled
             </label>
           </div>
 
           <div className="flex items-center gap-3">
-            <button
-              type="submit"
-              disabled={saving}
-              className="rounded bg-gold px-4 py-2 text-sm font-medium text-black hover:opacity-90 disabled:opacity-50"
-            >
+            <Button type="submit" variant="gold" disabled={saving}>
+              <Bell className="h-4 w-4" />
               {saving ? "Saving…" : "Save preferences"}
-            </button>
-            {saved && <span className="text-sm text-bull">Saved</span>}
+            </Button>
           </div>
         </form>
-      </div>
+      </Card>
 
-      <div className="rounded-lg border border-border bg-panel p-4">
-        <h2 className="text-sm font-medium text-gold">Alert channels</h2>
-        <p className="mt-1 text-xs text-muted">
-          Get signal alerts outside the app — Telegram DMs or any webhook
-          (Discord, Slack, Zapier, IFTTT).
-        </p>
-
+      <Card
+        title="Alert channels"
+        description="Telegram DMs or any webhook (Discord, Slack, Zapier, IFTTT) — outside the app."
+      >
         {channelsLoading ? (
-          <div className="mt-3 text-sm text-muted">Loading channels…</div>
+          <SkeletonRows rows={3} />
         ) : (
           <form
             onSubmit={(e) => {
               e.preventDefault();
               handleSaveChannels();
             }}
-            className="mt-3 space-y-3"
+            className="space-y-3"
           >
             {channelsError && (
-              <div className="rounded border border-bear/40 bg-bear/10 px-3 py-2 text-sm text-bear">
+              <div className="rounded-lg border border-bear/40 bg-bear/10 px-3 py-2 text-sm text-bear">
                 {channelsError}
               </div>
             )}
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="rounded border border-border bg-panel-2 p-3">
-                <label className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-muted">
+              <div className="rounded-lg border border-border bg-panel-2 p-3">
+                <label className="flex cursor-pointer items-center gap-2 text-sm text-text">
                   <input
                     type="checkbox"
                     checked={tgEnabled}
@@ -296,48 +263,48 @@ export default function SettingsPage() {
                     }}
                     className="h-4 w-4 accent-[#d4af37]"
                   />
-                  <span className="normal-case">Enable Telegram</span>
+                  Enable Telegram
                 </label>
 
-                <label className="mt-3 block text-[10px] uppercase tracking-wider text-muted">
-                  Bot token
-                  <input
-                    type="password"
-                    value={tgToken}
-                    placeholder="123456:ABC-… (from @BotFather)"
-                    onChange={(e) => {
-                      touchChannels();
-                      setTgToken(e.target.value);
-                    }}
-                    className="mt-1 w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm normal-case text-text outline-none focus:border-gold"
-                  />
-                </label>
+                <div className="mt-3">
+                  <Field label="Bot token">
+                    <input
+                      type="password"
+                      value={tgToken}
+                      placeholder="123456:ABC-… (from @BotFather)"
+                      onChange={(e) => {
+                        touchChannels();
+                        setTgToken(e.target.value);
+                      }}
+                      className={inputCls}
+                    />
+                  </Field>
+                </div>
                 {channels?.telegram.has_token && !tgToken && (
-                  <div className="mt-1 text-xs text-muted">
-                    Token saved — leave blank to keep it
-                  </div>
+                  <div className="mt-1 text-xs text-muted">Token saved — leave blank to keep it</div>
                 )}
 
-                <label className="mt-3 block text-[10px] uppercase tracking-wider text-muted">
-                  Chat ID
-                  <input
-                    value={tgChatId}
-                    placeholder="e.g. 123456789"
-                    onChange={(e) => {
-                      touchChannels();
-                      setTgChatId(e.target.value);
-                    }}
-                    className="mt-1 w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm normal-case text-text outline-none focus:border-gold"
-                  />
-                </label>
-                <div className="mt-1 text-xs text-muted">
+                <div className="mt-3">
+                  <Field label="Chat ID">
+                    <input
+                      value={tgChatId}
+                      placeholder="e.g. 123456789"
+                      onChange={(e) => {
+                        touchChannels();
+                        setTgChatId(e.target.value);
+                      }}
+                      className={inputCls}
+                    />
+                  </Field>
+                </div>
+                <div className="mt-1.5 text-[11px] leading-relaxed text-muted">
                   Message your bot once, then check
                   api.telegram.org/bot&lt;token&gt;/getUpdates for the chat id
                 </div>
               </div>
 
-              <div className="rounded border border-border bg-panel-2 p-3">
-                <label className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-muted">
+              <div className="rounded-lg border border-border bg-panel-2 p-3">
+                <label className="flex cursor-pointer items-center gap-2 text-sm text-text">
                   <input
                     type="checkbox"
                     checked={whEnabled}
@@ -347,53 +314,45 @@ export default function SettingsPage() {
                     }}
                     className="h-4 w-4 accent-[#d4af37]"
                   />
-                  <span className="normal-case">Enable webhook</span>
+                  Enable webhook
                 </label>
 
-                <label className="mt-3 block text-[10px] uppercase tracking-wider text-muted">
-                  Webhook URL
-                  <input
-                    value={whUrl}
-                    placeholder="https://discord.com/api/webhooks/…"
-                    onChange={(e) => {
-                      touchChannels();
-                      setWhUrl(e.target.value);
-                    }}
-                    className="mt-1 w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm normal-case text-text outline-none focus:border-gold"
-                  />
-                </label>
-                <div className="mt-1 text-xs text-muted">
+                <div className="mt-3">
+                  <Field label="Webhook URL">
+                    <input
+                      value={whUrl}
+                      placeholder="https://discord.com/api/webhooks/…"
+                      onChange={(e) => {
+                        touchChannels();
+                        setWhUrl(e.target.value);
+                      }}
+                      className={inputCls}
+                    />
+                  </Field>
+                </div>
+                <div className="mt-1.5 text-[11px] text-muted">
                   POSTs JSON {"{source, kind, title, body}"}
                 </div>
               </div>
             </div>
 
-            <div className="flex items-center gap-3">
-              <button
-                type="submit"
-                disabled={saving}
-                className="rounded bg-gold px-4 py-2 text-sm font-medium text-black hover:opacity-90 disabled:opacity-50"
-              >
-                {saving ? "Saving…" : "Save channels"}
-              </button>
-              <button
+            <div className="flex flex-wrap items-center gap-3">
+              <Button type="submit" variant="gold" disabled={savingChannels}>
+                <SlidersHorizontal className="h-4 w-4" />
+                {savingChannels ? "Saving…" : "Save channels"}
+              </Button>
+              <Button
                 type="button"
                 onClick={handleTestChannels}
                 disabled={channelsTesting || (!tgEnabled && !whEnabled)}
-                className="rounded bg-gold px-4 py-2 text-sm font-medium text-black hover:opacity-90 disabled:opacity-50"
               >
+                <Send className="h-4 w-4" />
                 {channelsTesting ? "Testing…" : "Send test alert"}
-              </button>
-              {channelsSaved && (
-                <span className="text-sm text-bull">Saved</span>
-              )}
-              {testResult && (
-                <span className="text-sm text-bull">{testResult}</span>
-              )}
+              </Button>
             </div>
           </form>
         )}
-      </div>
+      </Card>
     </div>
   );
 }

@@ -1,6 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { FlaskConical, Play, TrendingUp } from "lucide-react";
+import { useToast } from "@/components/Toast";
+import { Button, Card, EmptyState, Field, PageHeader, inputCls } from "@/components/ui";
 import { fetchStrategies, runBacktest, type StrategiesResponse } from "@/lib/api";
 import { fmtCompact, fmtPct, fmtPrice } from "@/lib/format";
 import { TIMEFRAMES, type BacktestResult, type Market, type Timeframe } from "@/lib/types";
@@ -13,9 +16,9 @@ const SYMBOLS: Record<Market, string[]> = {
 
 function StatCard({ label, value, tone }: { label: string; value: string; tone?: string }) {
   return (
-    <div className="rounded-lg border border-border bg-panel p-3">
-      <div className="text-[10px] uppercase tracking-wider text-muted">{label}</div>
-      <div className={`mt-1 font-mono text-sm ${tone ?? ""}`}>{value}</div>
+    <div className="rounded-xl border border-border bg-panel px-4 py-3">
+      <div className="text-[10px] font-medium uppercase tracking-wider text-muted">{label}</div>
+      <div className={`mt-1 font-mono text-lg font-medium ${tone ?? ""}`}>{value}</div>
     </div>
   );
 }
@@ -23,9 +26,13 @@ function StatCard({ label, value, tone }: { label: string; value: string; tone?:
 function EquityCurve({ points }: { points: { time: number; equity: number }[] }) {
   if (points.length < 2) {
     return (
-      <div className="flex h-40 items-center justify-center rounded-lg border border-border bg-panel text-sm text-muted">
-        Not enough data to plot
-      </div>
+      <Card>
+        <EmptyState
+          icon={<TrendingUp className="h-4 w-4" />}
+          title="Not enough data to plot"
+          description="Run a backtest with more history to see the equity curve."
+        />
+      </Card>
     );
   }
   const values = points.map((p) => p.equity);
@@ -44,21 +51,42 @@ function EquityCurve({ points }: { points: { time: number; equity: number }[] })
   const up = values[values.length - 1] >= values[0];
   const color = up ? "#16c784" : "#ea3943";
   return (
-    <div className="rounded-lg border border-border bg-panel p-3">
-      <div className="mb-2 flex items-center justify-between text-[10px] uppercase tracking-wider text-muted">
-        <span>Equity curve</span>
-        <span className="font-mono">
+    <Card
+      title="Equity curve"
+      actions={
+        <span className="font-mono text-[11px] text-muted">
           {fmtCompact(min)} → {fmtCompact(max)}
         </span>
-      </div>
-      <svg viewBox={`0 0 ${W} ${H}`} className="h-40 w-full" preserveAspectRatio="none">
-        <polyline points={path.replace(/[ML]/g, " ").trim()} fill="none" stroke={color} strokeWidth={2} vectorEffect="non-scaling-stroke" />
+      }
+    >
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        className="h-40 w-full"
+        preserveAspectRatio="none"
+        role="img"
+        aria-label="Equity curve"
+      >
+        <defs>
+          <linearGradient id="eq-fill" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stopColor={color} stopOpacity="0.25" />
+            <stop offset="1" stopColor={color} stopOpacity="0" />
+          </linearGradient>
+        </defs>
+        <path d={`${path} L${W},${H} L0,${H} Z`} fill="url(#eq-fill)" stroke="none" />
+        <polyline
+          points={path.replace(/[ML]/g, " ").trim()}
+          fill="none"
+          stroke={color}
+          strokeWidth={2}
+          vectorEffect="non-scaling-stroke"
+        />
       </svg>
-    </div>
+    </Card>
   );
 }
 
 export default function BacktestPage() {
+  const toast = useToast();
   const [market, setMarket] = useState<Market>("crypto");
   const [symbol, setSymbol] = useState("BTC");
   const [strategy, setStrategy] = useState("supertrend");
@@ -122,57 +150,67 @@ export default function BacktestPage() {
         bars,
       });
       setResult(res);
+      toast.success(`Backtest complete — ${res.total_trades} trades`);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Backend error");
+      const msg = e instanceof Error ? e.message : "Backend error";
+      setError(msg);
+      toast.error(msg);
     } finally {
       setLoading(false);
     }
-  }, [market, symbol, strategy, timeframe, commission, slippage, spread, riskPct, equity, bars]);
+  }, [market, symbol, strategy, timeframe, commission, slippage, spread, riskPct, equity, bars, toast]);
 
   return (
     <div className="space-y-4 p-4 md:p-6">
-      <div className="rounded-lg border border-border bg-panel p-4">
-        <h2 className="text-sm font-medium text-gold">Backtesting engine</h2>
-        <p className="mt-1 text-xs text-muted">
-          Cost-aware backtest with commission, slippage and spread. No look-ahead — fills on next
-          open.
-        </p>
+      <PageHeader
+        eyebrow="Research"
+        title="Backtesting"
+        description="Cost-aware backtests with commission, slippage and spread. No look-ahead — fills on next open."
+        actions={
+          <Button
+            variant="gold"
+            onClick={run}
+            disabled={loading || strategiesLoading || !symbol}
+          >
+            <Play className="h-4 w-4" />
+            {loading
+              ? bars >= 5000
+                ? "Running deep backtest…"
+                : "Running…"
+              : "Run backtest"}
+          </Button>
+        }
+      />
 
-        <div className="mt-4 grid grid-cols-2 gap-3 md:grid-cols-4">
-          <label className="block text-[10px] uppercase tracking-wider text-muted">
-            Market
+      <Card title="Configuration" description="Strategy, market and execution costs">
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-5">
+          <Field label="Market">
             <select
               value={market}
               onChange={(e) => setMarket(e.target.value as Market)}
-              className="mt-1 w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm normal-case text-text outline-none focus:border-gold"
+              className={inputCls}
             >
               <option value="crypto">crypto</option>
               <option value="india">india</option>
               <option value="forex">forex</option>
             </select>
-          </label>
+          </Field>
 
-          <label className="block text-[10px] uppercase tracking-wider text-muted">
-            Symbol
-            <select
-              value={symbol}
-              onChange={(e) => setSymbol(e.target.value)}
-              className="mt-1 w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm normal-case text-text outline-none focus:border-gold"
-            >
+          <Field label="Symbol">
+            <select value={symbol} onChange={(e) => setSymbol(e.target.value)} className={inputCls}>
               {SYMBOLS[market].map((s) => (
                 <option key={s} value={s}>
                   {s}
                 </option>
               ))}
             </select>
-          </label>
+          </Field>
 
-          <label className="block text-[10px] uppercase tracking-wider text-muted">
-            Strategy
+          <Field label="Strategy">
             <select
               value={strategy}
               onChange={(e) => setStrategy(e.target.value)}
-              className="mt-1 w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm normal-case text-text outline-none focus:border-gold"
+              className={inputCls}
             >
               {strategiesLoading && <option value={strategy}>Loading strategies…</option>}
               {!strategiesLoading && strategies.length === 0 && (
@@ -184,14 +222,13 @@ export default function BacktestPage() {
                 </option>
               ))}
             </select>
-          </label>
+          </Field>
 
-          <label className="block text-[10px] uppercase tracking-wider text-muted">
-            Timeframe
+          <Field label="Timeframe">
             <select
               value={timeframe}
               onChange={(e) => setTimeframe(e.target.value as Timeframe)}
-              className="mt-1 w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm normal-case text-text outline-none focus:border-gold"
+              className={inputCls}
             >
               {allowedTimeframes.map((tf) => (
                 <option key={tf} value={tf}>
@@ -199,84 +236,75 @@ export default function BacktestPage() {
                 </option>
               ))}
             </select>
-          </label>
+          </Field>
 
-          <label className="block text-[10px] uppercase tracking-wider text-muted">
-            Starting equity
+          <Field label="Starting equity">
             <input
               type="number"
               value={equity}
               onChange={(e) => setEquity(Number(e.target.value) || 10_000)}
-              className="mt-1 w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm normal-case text-text outline-none focus:border-gold"
+              className={inputCls}
             />
-          </label>
+          </Field>
 
-          <label className="block text-[10px] uppercase tracking-wider text-muted">
-            Commission (bps)
+          <Field label="Commission (bps)">
             <input
               type="number"
               value={commission}
               onChange={(e) => setCommission(Number(e.target.value) || 0)}
-              className="mt-1 w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm normal-case text-text outline-none focus:border-gold"
+              className={inputCls}
             />
-          </label>
+          </Field>
 
-          <label className="block text-[10px] uppercase tracking-wider text-muted">
-            Slippage (bps)
+          <Field label="Slippage (bps)">
             <input
               type="number"
               value={slippage}
               onChange={(e) => setSlippage(Number(e.target.value) || 0)}
-              className="mt-1 w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm normal-case text-text outline-none focus:border-gold"
+              className={inputCls}
             />
-          </label>
+          </Field>
 
-          <label className="block text-[10px] uppercase tracking-wider text-muted">
-            Risk % per trade
+          <Field label="Risk % per trade">
             <input
               type="number"
               value={riskPct}
               onChange={(e) => setRiskPct(Number(e.target.value) || 1)}
-              className="mt-1 w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm normal-case text-text outline-none focus:border-gold"
+              className={inputCls}
             />
-          </label>
+          </Field>
 
-          <label className="block text-[10px] uppercase tracking-wider text-muted">
-            Spread (bps)
+          <Field label="Spread (bps)">
             <input
               type="number"
               value={spread}
               onChange={(e) => setSpread(Number(e.target.value) || 0)}
-              className="mt-1 w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm normal-case text-text outline-none focus:border-gold"
+              className={inputCls}
             />
-          </label>
+          </Field>
 
-          <label className="block text-[10px] uppercase tracking-wider text-muted">
-            History (bars)
+          <Field label="History (bars)">
             <select
               value={bars}
               onChange={(e) => setBars(Number(e.target.value))}
-              className="mt-1 w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm normal-case text-text outline-none focus:border-gold"
+              className={inputCls}
             >
               <option value={1000}>1,000 — fast</option>
               <option value={2000}>2,000 — recommended</option>
               <option value={5000}>5,000 — deep (~1 min)</option>
             </select>
-          </label>
+          </Field>
         </div>
 
-        <div className="mt-4 flex items-center gap-3">
-          <button
-            onClick={run}
-            disabled={loading || strategiesLoading || !symbol}
-            className="rounded bg-gold px-4 py-2 text-sm font-medium text-black transition-opacity hover:opacity-90 disabled:opacity-50"
-          >
+        <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-border/70 pt-4">
+          <Button variant="gold" onClick={run} disabled={loading || strategiesLoading || !symbol}>
+            <FlaskConical className="h-4 w-4" />
             {loading
               ? bars >= 5000
                 ? "Running deep backtest…"
                 : "Running…"
               : "Run backtest"}
-          </button>
+          </Button>
           {!symbol && <span className="text-xs text-muted">Select a symbol to run a backtest</span>}
           {loading && bars >= 5000 && (
             <span className="text-xs text-muted">Deep history can take up to a minute</span>
@@ -284,14 +312,32 @@ export default function BacktestPage() {
         </div>
 
         {error && (
-          <div className="mt-3 rounded border border-bear/40 bg-bear/10 px-3 py-2 text-sm text-bear">
+          <div className="mt-3 rounded-lg border border-bear/40 bg-bear/10 px-3 py-2 text-sm text-bear">
             {error}
           </div>
         )}
-      </div>
+      </Card>
+
+      {!result && !loading && (
+        <Card>
+          <EmptyState
+            icon={<FlaskConical className="h-4 w-4" />}
+            title="No results yet"
+            description="Configure a strategy and press Run backtest to see performance, equity curve and trade log."
+          />
+        </Card>
+      )}
+
+      {loading && (
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+          {Array.from({ length: 8 }, (_, i) => (
+            <div key={i} className="skeleton h-16 rounded-xl" />
+          ))}
+        </div>
+      )}
 
       {result && (
-        <div className="space-y-4">
+        <div className="space-y-4 animate-fade-in">
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
             <StatCard label="Total trades" value={String(result.total_trades)} />
             <StatCard
@@ -326,19 +372,17 @@ export default function BacktestPage() {
 
           <EquityCurve points={result.equity_curve} />
 
-          <div className="rounded-lg border border-border bg-panel">
-            <div className="border-b border-border px-4 py-2 text-sm font-medium text-gold">
-              Trades ({result.trades.length})
-            </div>
+          <Card title={`Trades (${result.trades.length})`}>
             {result.trades.length === 0 ? (
-              <div className="p-4 text-center text-sm text-muted">
-                No trades — strategy found no valid setups in this range.
-              </div>
+              <EmptyState
+                title="No trades"
+                description="Strategy found no valid setups in this range."
+              />
             ) : (
               <div className="max-h-80 overflow-auto">
                 <table className="w-full text-left text-xs">
                   <thead className="sticky top-0 bg-panel">
-                    <tr className="text-[10px] uppercase tracking-wider text-muted">
+                    <tr className="text-[10px] font-medium uppercase tracking-wider text-muted">
                       <th className="px-4 py-2">Direction</th>
                       <th className="px-4 py-2">Entry</th>
                       <th className="px-4 py-2">Exit</th>
@@ -348,8 +392,13 @@ export default function BacktestPage() {
                   </thead>
                   <tbody className="font-mono">
                     {result.trades.slice(0, 100).map((t, i) => (
-                      <tr key={i} className="border-t border-border/60">
-                        <td className={`px-4 py-1.5 ${t.direction === "long" ? "text-bull" : "text-bear"}`}>
+                      <tr
+                        key={i}
+                        className="border-t border-border/60 transition-colors hover:bg-panel-2/50"
+                      >
+                        <td
+                          className={`px-4 py-1.5 ${t.direction === "long" ? "text-bull" : "text-bear"}`}
+                        >
                           {t.direction.toUpperCase()}
                         </td>
                         <td className="px-4 py-1.5">{fmtPrice(t.entry)}</td>
@@ -369,7 +418,7 @@ export default function BacktestPage() {
                 Showing 100 of {result.trades.length} trades
               </div>
             )}
-          </div>
+          </Card>
         </div>
       )}
     </div>

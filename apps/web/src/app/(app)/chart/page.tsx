@@ -5,6 +5,8 @@ import PriceChart, { type ChartStatus } from "@/components/PriceChart";
 import StrategyPanel from "@/components/StrategyPanel";
 import SignalCard from "@/components/SignalCard";
 import Watchlist from "@/components/Watchlist";
+import { useToast } from "@/components/Toast";
+import { StatusDot } from "@/components/ui";
 import {
   runAnalysis,
   startMonitor,
@@ -15,6 +17,7 @@ import {
 import type { Market, Timeframe } from "@/lib/types";
 
 export default function ChartPage() {
+  const toast = useToast();
   const [market, setMarket] = useState<Market>("crypto");
   const [symbol, setSymbol] = useState("BTC");
   const [timeframe, setTimeframe] = useState<Timeframe>("1h");
@@ -49,9 +52,13 @@ export default function ChartPage() {
 
   // combo changed → stop the old monitor so no orphans keep running
   const stopCurrentMonitor = useCallback(() => {
-    if (monitorKey) stopMonitor(monitorKey).catch(() => undefined);
-    setMonitorKey(null);
-  }, [monitorKey]);
+    if (monitorKey) {
+      stopMonitor(monitorKey)
+        .then(() => toast.info("Previous live monitor stopped"))
+        .catch(() => undefined);
+      setMonitorKey(null);
+    }
+  }, [monitorKey, toast]);
 
   const analyze = useCallback(async () => {
     if (!symbol) return;
@@ -68,18 +75,22 @@ export default function ChartPage() {
         include_mtf: true,
       });
       setAnalysis(result);
+      toast.success(`Analysis complete — ${result.signal.direction}`);
     } catch (e) {
       setAnalysis(null);
-      setError(e instanceof Error ? e.message : "Analysis failed");
+      const msg = e instanceof Error ? e.message : "Analysis failed";
+      setError(msg);
+      toast.error(msg);
     } finally {
       setAnalyzing(false);
     }
-  }, [market, symbol, strategyKey, timeframe, params]);
+  }, [market, symbol, strategyKey, timeframe, params, toast]);
 
   const toggleMonitor = useCallback(async () => {
     if (monitorKey) {
       try {
         await stopMonitor(monitorKey);
+        toast.success("Live monitoring stopped");
       } catch {
         /* already gone */
       }
@@ -95,10 +106,13 @@ export default function ChartPage() {
         params: Object.keys(params).length ? params : undefined,
       });
       setMonitorKey(r.key);
+      toast.success(`Monitoring ${symbol} · ${strategyKey} · ${timeframe}`);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not start monitor");
+      const msg = e instanceof Error ? e.message : "Could not start monitor";
+      setError(msg);
+      toast.error(msg);
     }
-  }, [monitorKey, market, symbol, strategyKey, timeframe, params]);
+  }, [monitorKey, market, symbol, strategyKey, timeframe, params, toast]);
 
   const onMarketChange = (m: Market) => {
     stopCurrentMonitor();
@@ -208,23 +222,28 @@ export default function ChartPage() {
               onToggleMonitor={toggleMonitor}
             />
             {chartStatus && (
-              <div className="rounded-lg border border-border bg-panel px-4 py-3 text-[11px] text-muted">
-                <div className="flex justify-between">
-                  <span>Source</span>
-                  <span className="text-text">{chartStatus.source ?? "—"}</span>
-                </div>
-                <div className="mt-1 flex justify-between">
-                  <span>Candles</span>
-                  <span className="text-text">{chartStatus.candleCount}</span>
-                </div>
-                <div className="mt-1 flex justify-between">
-                  <span>WebSocket</span>
-                  <span className={chartStatus.wsConnected ? "text-bull" : "text-bear"}>
-                    {chartStatus.wsConnected ? "connected" : "disconnected (auto-reconnect)"}
+              <div className="rounded-xl border border-border bg-panel px-4 py-3 text-[11px]">
+                <div className="mb-2 flex items-center justify-between">
+                  <span className="font-medium uppercase tracking-wider text-muted">Feed</span>
+                  <span
+                    className={`flex items-center gap-1.5 ${
+                      chartStatus.wsConnected ? "text-bull" : "text-muted"
+                    }`}
+                  >
+                    <StatusDot tone={chartStatus.wsConnected ? "bull" : "gold"} />
+                    {chartStatus.wsConnected ? "streaming" : "polling"}
                   </span>
                 </div>
-                <div className="mt-1 flex justify-between">
-                  <span>Data freshness</span>
+                <div className="flex justify-between py-0.5">
+                  <span className="text-muted">Source</span>
+                  <span className="text-text">{chartStatus.source ?? "—"}</span>
+                </div>
+                <div className="flex justify-between py-0.5">
+                  <span className="text-muted">Candles</span>
+                  <span className="font-mono text-text">{chartStatus.candleCount}</span>
+                </div>
+                <div className="flex justify-between py-0.5">
+                  <span className="text-muted">Data freshness</span>
                   <span className={chartStatus.stale ? "text-bear" : "text-bull"}>
                     {chartStatus.stale ? "STALE" : "fresh"}
                   </span>

@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { LogoMark, Wordmark } from "@/components/Logo";
 
 const FEATURES = [
   {
@@ -28,7 +29,7 @@ const STATS = [
   { v: "31", l: "strategies" },
   { v: "3", l: "markets" },
   { v: "24/7", l: "crypto data" },
-  { v: "101", l: "engine tests" },
+  { v: "117", l: "engine tests" },
 ];
 
 export default function Home() {
@@ -58,11 +59,14 @@ export default function Home() {
       </div>
 
       <header className="relative z-10 flex items-center justify-between border-b border-border/80 px-6 py-4 backdrop-blur">
-        <div className="flex items-center gap-2">
-          <span className="text-xl font-semibold tracking-tight text-gold">QUONTRA</span>
-          <span className="rounded border border-border px-1.5 py-0.5 text-[10px] uppercase tracking-widest text-muted">
-            Trading Intelligence
-          </span>
+        <div className="flex items-center gap-2.5">
+          <LogoMark className="h-8 w-8" />
+          <div className="flex flex-col">
+            <Wordmark />
+            <span className="text-[9px] font-medium uppercase tracking-[0.18em] text-gold/70">
+              Trading Intelligence
+            </span>
+          </div>
         </div>
         <nav className="flex items-center gap-3 text-sm">
           <span className="hidden items-center gap-1.5 text-[11px] text-muted sm:flex">

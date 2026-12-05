@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { Loader2, Play, SlidersHorizontal, Square } from "lucide-react";
 import { fetchStrategies, type StrategiesResponse } from "@/lib/api";
 import type { Timeframe } from "@/lib/types";
 
@@ -165,8 +166,13 @@ export default function StrategyPanel({
         <div className="mt-3 flex gap-2">
           <button
             onClick={() => setShowParams((v) => !v)}
-            className="rounded border border-border px-2.5 py-1.5 text-[11px] text-muted hover:border-gold/50 hover:text-gold"
+            className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] transition-colors ${
+              showParams
+                ? "border-gold/50 text-gold"
+                : "border-border text-muted hover:border-gold/50 hover:text-gold"
+            }`}
           >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
             Parameters
           </button>
         </div>
@@ -195,10 +201,20 @@ export default function StrategyPanel({
         <button
           onClick={onAnalyze}
           disabled={analyzing || !canRun}
-          className="rounded bg-gold py-2.5 text-sm font-medium text-black transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+          className="flex items-center justify-center gap-2 rounded-lg bg-gold py-2.5 text-sm font-medium text-black transition-colors hover:bg-gold/90 disabled:cursor-not-allowed disabled:opacity-50"
           title={canRun ? undefined : "Select an instrument from the watchlist first"}
         >
-          {analyzing ? "Analyzing chart…" : "Run AI analysis"}
+          {analyzing ? (
+            <>
+              <Loader2 className="h-4 w-4 animate-spin" />
+              Analyzing chart…
+            </>
+          ) : (
+            <>
+              <Play className="h-4 w-4" />
+              Run AI analysis
+            </>
+          )}
         </button>
         {!canRun && (
           <p className="text-center text-[11px] text-muted">
@@ -207,13 +223,23 @@ export default function StrategyPanel({
         )}
         <button
           onClick={onToggleMonitor}
-          className={`rounded border py-2 text-xs transition-colors ${
+          className={`flex items-center justify-center gap-1.5 rounded-lg border py-2 text-xs font-medium transition-colors ${
             monitorActive
-              ? "border-bear/60 text-bear hover:bg-bear/10"
+              ? "border-bear/60 bg-bear/10 text-bear hover:bg-bear/20"
               : "border-border text-muted hover:border-gold/50 hover:text-gold"
           }`}
         >
-          {monitorActive ? "■ Stop live monitoring" : "▶ Start live monitoring"}
+          {monitorActive ? (
+            <>
+              <Square className="h-3 w-3" />
+              Stop live monitoring
+            </>
+          ) : (
+            <>
+              <Play className="h-3 w-3" />
+              Start live monitoring
+            </>
+          )}
         </button>
       </div>
     </div>

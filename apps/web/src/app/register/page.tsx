@@ -3,7 +3,9 @@
 import { Suspense, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
+import { Loader2 } from "lucide-react";
 import { signUp } from "@/app/auth/actions";
+import { LogoMark, Wordmark } from "@/components/Logo";
 import { supabaseConfigured } from "@/lib/supabase-browser";
 
 function RegisterForm() {
@@ -35,10 +37,16 @@ function RegisterForm() {
   return (
     <div className="flex min-h-full items-center justify-center px-4 py-12">
       <div className="w-full max-w-sm animate-fade-in">
-        <Link href="/" className="mb-8 block text-center text-2xl font-semibold text-gold">
-          QUONTRA
+        <Link href="/" className="mb-8 flex flex-col items-center gap-3">
+          <LogoMark className="h-11 w-11" />
+          <span className="flex flex-col items-center">
+            <Wordmark className="text-lg" />
+            <span className="mt-1 text-[10px] font-medium uppercase tracking-[0.2em] text-gold/70">
+              AI trading intelligence
+            </span>
+          </span>
         </Link>
-        <div className="rounded-lg border border-border bg-panel p-6">
+        <div className="rounded-xl border border-border bg-panel p-6 shadow-[0_1px_0_0_rgba(255,255,255,0.03)_inset]">
           <h1 className="text-lg font-medium">Create account</h1>
           <p className="mt-1 text-sm text-muted">Start with a free paper-trading workspace.</p>
 
@@ -101,8 +109,9 @@ function RegisterForm() {
             <button
               type="submit"
               disabled={pending}
-              className="w-full rounded bg-gold py-2.5 text-sm font-medium text-black transition-opacity hover:opacity-90 disabled:opacity-50"
+              className="flex w-full items-center justify-center gap-2 rounded-lg bg-gold py-2.5 text-sm font-medium text-black transition-colors hover:bg-gold/90 disabled:opacity-50"
             >
+              {pending && <Loader2 className="h-4 w-4 animate-spin" />}
               {pending ? "Creating…" : "Create account"}
             </button>
           </form>

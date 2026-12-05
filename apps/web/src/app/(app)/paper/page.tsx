@@ -2,6 +2,15 @@
 
 import { useCallback, useEffect, useState } from "react";
 import {
+  ArrowDownRight,
+  ArrowUpRight,
+  RotateCcw,
+  RefreshCw,
+  Wallet,
+} from "lucide-react";
+import { useToast } from "@/components/Toast";
+import { Badge, Button, Card, EmptyState, Field, PageHeader, SkeletonRows, inputCls } from "@/components/ui";
+import {
   closePaperPosition,
   fetchPaperAccount,
   fetchPaperPerformance,
@@ -27,6 +36,7 @@ const SYMBOLS: Record<Market, string[]> = {
 };
 
 export default function PaperTradingPage() {
+  const toast = useToast();
   const [account, setAccount] = useState<PaperAccount | null>(null);
   const [performance, setPerformance] = useState<Performance>({});
   const [loading, setLoading] = useState(true);
@@ -87,14 +97,19 @@ export default function PaperTradingPage() {
           risk_pct: riskPct,
           idempotency_key: `paper_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
         });
+        toast.success(
+          `${orderSide === "buy" ? "Long" : "Short"} order filled — ${symbol}`
+        );
         await refresh();
       } catch (e) {
-        setError(e instanceof Error ? e.message : "Order failed");
+        const msg = e instanceof Error ? e.message : "Order failed";
+        setError(msg);
+        toast.error(msg);
       } finally {
         setBusy(false);
       }
     },
-    [market, symbol, quantity, stopLoss, takeProfit, riskPct, refresh]
+    [market, symbol, quantity, stopLoss, takeProfit, riskPct, refresh, toast]
   );
 
   const closePosition = useCallback(
@@ -103,14 +118,17 @@ export default function PaperTradingPage() {
       setError(null);
       try {
         await closePaperPosition(id);
+        toast.success("Position closed");
         await refresh();
       } catch (e) {
-        setError(e instanceof Error ? e.message : "Close failed");
+        const msg = e instanceof Error ? e.message : "Close failed";
+        setError(msg);
+        toast.error(msg);
       } finally {
         setBusy(false);
       }
     },
-    [refresh]
+    [refresh, toast]
   );
 
   const reset = useCallback(async () => {
@@ -120,146 +138,138 @@ export default function PaperTradingPage() {
     setError(null);
     try {
       await resetPaperAccount();
+      toast.success("Paper account reset");
       await refresh();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Reset failed");
+      const msg = e instanceof Error ? e.message : "Reset failed";
+      setError(msg);
+      toast.error(msg);
     } finally {
       setBusy(false);
     }
-  }, [refresh]);
+  }, [refresh, toast]);
 
   if (loading && !account) {
     return (
-      <div className="flex h-64 items-center justify-center rounded-lg border border-border bg-panel text-sm text-muted">
-        Loading paper account…
+      <div className="space-y-4 p-4 md:p-6">
+        <PageHeader
+          eyebrow="Terminal"
+          title="Paper trading"
+          description="Virtual funds, real prices — practice execution with full risk controls."
+        />
+        <div className="grid gap-4 md:grid-cols-2">
+          <Card>
+            <SkeletonRows rows={5} />
+          </Card>
+          <Card>
+            <SkeletonRows rows={5} />
+          </Card>
+        </div>
       </div>
     );
   }
 
   const positions = account?.open_positions ?? [];
   const orders = account?.orders ?? [];
-  const pnlTone =
-    (account?.realized_pnl ?? 0) >= 0 ? "text-bull" : "text-bear";
+  const pnl = account?.realized_pnl ?? 0;
+  const pnlTone = pnl >= 0 ? "text-bull" : "text-bear";
 
   return (
     <div className="space-y-4 p-4 md:p-6">
+      <PageHeader
+        eyebrow="Terminal"
+        title="Paper trading"
+        description="Virtual funds, real prices — practice execution with full risk controls."
+        actions={
+          <>
+            <Button size="sm" onClick={refresh} disabled={busy}>
+              <RefreshCw className={`h-3.5 w-3.5 ${busy ? "animate-spin-slow" : ""}`} />
+              Refresh
+            </Button>
+            <Button variant="danger" size="sm" onClick={reset} disabled={busy}>
+              <RotateCcw className="h-3.5 w-3.5" />
+              Reset account
+            </Button>
+          </>
+        }
+      />
+
       {error && (
-        <div className="rounded border border-bear/40 bg-bear/10 px-3 py-2 text-sm text-bear">
+        <div className="rounded-lg border border-bear/40 bg-bear/10 px-3 py-2 text-sm text-bear">
           {error}
         </div>
       )}
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-        <div className="rounded-lg border border-border bg-panel p-4">
-          <h2 className="text-sm font-medium text-gold">Account</h2>
-          <div className="mt-3 space-y-1 text-sm">
-            <div className="flex justify-between">
-              <span className="text-muted">Starting balance</span>
-              <span className="font-mono">{fmtPrice(account?.starting_balance)}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-muted">Balance</span>
-              <span className="font-mono">{fmtPrice(account?.balance)}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-muted">Equity (live)</span>
-              <span className="font-mono">{fmtPrice(account?.equity)}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-muted">Realized P&L</span>
-              <span className={`font-mono ${pnlTone}`}>
-                {fmtPrice(account?.realized_pnl)}
-              </span>
-            </div>
+        <Card title="Account" description="Virtual balances">
+          <div className="space-y-2 text-sm">
+            <Row label="Starting balance" value={fmtPrice(account?.starting_balance)} />
+            <Row label="Balance" value={fmtPrice(account?.balance)} />
+            <Row label="Equity (live)" value={fmtPrice(account?.equity)} accent />
+            <Row label="Realized P&L" value={fmtPrice(pnl)} className={pnlTone} />
           </div>
-          <div className="mt-3 flex gap-2">
-            <button
-              onClick={refresh}
-              disabled={busy}
-              className="rounded border border-border px-3 py-1.5 text-xs text-text hover:border-gold disabled:opacity-50"
-            >
-              Refresh
-            </button>
-            <button
-              onClick={reset}
-              disabled={busy}
-              className="rounded border border-bear/40 px-3 py-1.5 text-xs text-bear hover:bg-bear/10 disabled:opacity-50"
-            >
-              Reset account
-            </button>
+          <div className="mt-3 rounded-lg border border-border bg-panel-2 px-3 py-2 text-[11px] text-muted">
+            {positions.length} open · {orders.length} orders logged
           </div>
-        </div>
+        </Card>
 
-        <div className="rounded-lg border border-border bg-panel p-4">
-          <h2 className="text-sm font-medium text-gold">Performance</h2>
-          <div className="mt-3 grid grid-cols-2 gap-3 text-sm sm:grid-cols-3">
-            <div>
-              <div className="text-[10px] uppercase tracking-wider text-muted">Trades</div>
-              <div className="font-mono">{performance.total_trades ?? 0}</div>
-            </div>
-            <div>
-              <div className="text-[10px] uppercase tracking-wider text-muted">Win rate</div>
-              <div className="font-mono">
-                {performance.win_rate !== undefined
+        <Card title="Performance" description="Closed trades">
+          <div className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-3">
+            <Stat label="Trades" value={String(performance.total_trades ?? 0)} />
+            <Stat
+              label="Win rate"
+              value={
+                performance.win_rate !== undefined
                   ? `${(performance.win_rate * 100).toFixed(1)}%`
-                  : "—"}
-              </div>
-            </div>
-            <div>
-              <div className="text-[10px] uppercase tracking-wider text-muted">
-                Profit factor
-              </div>
-              <div className="font-mono">
-                {performance.profit_factor !== undefined
+                  : "—"
+              }
+            />
+            <Stat
+              label="Profit factor"
+              value={
+                performance.profit_factor !== undefined
                   ? performance.profit_factor.toFixed(2)
-                  : "—"}
-              </div>
-            </div>
-            <div>
-              <div className="text-[10px] uppercase tracking-wider text-muted">Won</div>
-              <div className="font-mono text-bull">
-                {performance.winning_trades ?? 0}
-              </div>
-            </div>
-            <div>
-              <div className="text-[10px] uppercase tracking-wider text-muted">Lost</div>
-              <div className="font-mono text-bear">{performance.losing_trades ?? 0}</div>
-            </div>
-            <div>
-              <div className="text-[10px] uppercase tracking-wider text-muted">
-                Net realized
-              </div>
-              <div className="font-mono">{fmtPrice(performance.net_realized)}</div>
-            </div>
+                  : "—"
+              }
+            />
+            <Stat label="Won" value={String(performance.winning_trades ?? 0)} className="text-bull" />
+            <Stat label="Lost" value={String(performance.losing_trades ?? 0)} className="text-bear" />
+            <Stat
+              label="Net realized"
+              value={fmtPrice(performance.net_realized)}
+              className={pnlTone}
+            />
           </div>
-        </div>
+        </Card>
       </div>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <div className="rounded-lg border border-border bg-panel p-4">
-          <h2 className="text-sm font-medium text-gold">
-            Open positions ({positions.length})
-          </h2>
+        <Card title={`Open positions (${positions.length})`}>
           {positions.length === 0 ? (
-            <div className="mt-3 text-sm text-muted">No open positions</div>
+            <EmptyState
+              icon={<Wallet className="h-4 w-4" />}
+              title="No open positions"
+              description="Place a paper order to start tracking live P&L."
+            />
           ) : (
-            <div className="mt-3 space-y-2">
+            <div className="space-y-2">
               {positions.map((p) => (
-                <div key={p.id} className="rounded border border-border bg-panel-2 p-3">
+                <div
+                  key={p.id}
+                  className="rounded-lg border border-border bg-panel-2 p-3 transition-colors hover:border-gold/30"
+                >
                   <div className="flex items-center justify-between">
                     <span className="text-sm font-medium">
                       {p.symbol}{" "}
-                      <span
-                        className={p.side === "long" ? "text-bull" : "text-bear"}
-                      >
+                      <Badge tone={p.side === "long" ? "bull" : "bear"}>
                         {p.side.toUpperCase()}
-                      </span>
+                      </Badge>
                     </span>
                     <span className="font-mono text-xs text-muted">
                       {fmtPrice(p.current_price)}
                     </span>
                   </div>
-                  <div className="mt-1 flex flex-wrap gap-x-4 text-xs text-muted">
+                  <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 font-mono text-[11px] text-muted">
                     <span>qty {p.quantity}</span>
                     <span>entry {fmtPrice(p.entry_price)}</span>
                     <span>SL {fmtPrice(p.stop_loss)}</span>
@@ -274,42 +284,40 @@ export default function PaperTradingPage() {
                     >
                       {fmtPrice(p.unrealized_pnl)} unrealized
                     </span>
-                    <button
-                      onClick={() => closePosition(p.id)}
+                    <Button
+                      variant="danger"
+                      size="sm"
                       disabled={busy}
-                      className="rounded border border-bear/40 px-2 py-1 text-xs text-bear hover:bg-bear/10 disabled:opacity-50"
+                      onClick={() => closePosition(p.id)}
                     >
                       Close
-                    </button>
+                    </Button>
                   </div>
                 </div>
               ))}
             </div>
           )}
-        </div>
+        </Card>
 
-        <div className="rounded-lg border border-border bg-panel p-4">
-          <h2 className="text-sm font-medium text-gold">Place paper order</h2>
-          <div className="mt-3 space-y-3">
+        <Card title="Place paper order" description="Market orders, optional SL/TP">
+          <div className="space-y-3">
             <div className="grid grid-cols-2 gap-3">
-              <label className="block text-[10px] uppercase tracking-wider text-muted">
-                Market
+              <Field label="Market">
                 <select
                   value={market}
                   onChange={(e) => setMarket(e.target.value as Market)}
-                  className="mt-1 w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm normal-case text-text outline-none focus:border-gold"
+                  className={inputCls}
                 >
                   <option value="crypto">crypto</option>
                   <option value="india">india</option>
                   <option value="forex">forex</option>
                 </select>
-              </label>
-              <label className="block text-[10px] uppercase tracking-wider text-muted">
-                Symbol
+              </Field>
+              <Field label="Symbol">
                 <select
                   value={symbol}
                   onChange={(e) => setSymbol(e.target.value)}
-                  className="mt-1 w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm normal-case text-text outline-none focus:border-gold"
+                  className={inputCls}
                 >
                   {SYMBOLS[market].map((s) => (
                     <option key={s} value={s}>
@@ -317,89 +325,89 @@ export default function PaperTradingPage() {
                     </option>
                   ))}
                 </select>
-              </label>
-              <label className="block text-[10px] uppercase tracking-wider text-muted">
-                Quantity
+              </Field>
+              <Field label="Quantity">
                 <input
                   type="number"
                   min="0.0001"
                   step="0.0001"
                   value={qtyRaw}
                   onChange={(e) => setQtyRaw(e.target.value)}
-                  className="mt-1 w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm normal-case text-text outline-none focus:border-gold"
+                  className={inputCls}
                 />
-              </label>
-              <label className="block text-[10px] uppercase tracking-wider text-muted">
-                Risk % (optional sizing)
+              </Field>
+              <Field label="Risk % (optional sizing)">
                 <input
                   type="number"
                   min="0.1"
                   step="0.1"
                   value={riskPct}
                   onChange={(e) => setRiskPct(Number(e.target.value) || 1)}
-                  className="mt-1 w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm normal-case text-text outline-none focus:border-gold"
+                  className={inputCls}
                 />
-              </label>
-              <label className="block text-[10px] uppercase tracking-wider text-muted">
-                Stop loss
+              </Field>
+              <Field label="Stop loss">
                 <input
                   type="number"
                   placeholder="optional"
                   value={stopLoss}
                   onChange={(e) => setStopLoss(e.target.value)}
-                  className="mt-1 w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm normal-case text-text outline-none focus:border-gold"
+                  className={inputCls}
                 />
-              </label>
-              <label className="block text-[10px] uppercase tracking-wider text-muted">
-                Take profit
+              </Field>
+              <Field label="Take profit">
                 <input
                   type="number"
                   placeholder="optional"
                   value={takeProfit}
                   onChange={(e) => setTakeProfit(e.target.value)}
-                  className="mt-1 w-full rounded border border-border bg-panel-2 px-2.5 py-1.5 text-sm normal-case text-text outline-none focus:border-gold"
+                  className={inputCls}
                 />
-              </label>
+              </Field>
             </div>
             {quantity === undefined && !stopLoss && (
-              <p className="text-[10px] uppercase tracking-wider text-muted">
+              <p className="text-xs text-gold">
                 Enter a quantity or a stop loss to place an order
               </p>
             )}
             <div className="flex gap-2">
-              <button
+              <Button
+                variant="bull"
+                className="flex-1"
+                disabled={busy || (quantity === undefined && !stopLoss)}
                 onClick={() => submitOrder("buy")}
-                disabled={busy || (quantity === undefined && !stopLoss)}
-                className="flex-1 rounded bg-bull px-3 py-2 text-sm font-medium text-black hover:opacity-90 disabled:opacity-50"
               >
+                <ArrowUpRight className="h-4 w-4" />
                 Buy / Long
-              </button>
-              <button
-                onClick={() => submitOrder("sell")}
+              </Button>
+              <Button
+                variant="bear"
+                className="flex-1"
                 disabled={busy || (quantity === undefined && !stopLoss)}
-                className="flex-1 rounded bg-bear px-3 py-2 text-sm font-medium text-black hover:opacity-90 disabled:opacity-50"
+                onClick={() => submitOrder("sell")}
               >
+                <ArrowDownRight className="h-4 w-4" />
                 Sell / Short
-              </button>
+              </Button>
             </div>
-            <p className="text-[10px] uppercase tracking-wider text-muted">
+            <p className="text-[11px] text-muted">
               Virtual funds only — no real money is used
             </p>
           </div>
-        </div>
+        </Card>
       </div>
 
-      <div className="rounded-lg border border-border bg-panel p-4">
-        <h2 className="text-sm font-medium text-gold">
-          Order history ({orders.length})
-        </h2>
+      <Card title={`Order history (${orders.length})`}>
         {orders.length === 0 ? (
-          <div className="mt-3 text-sm text-muted">No orders yet</div>
+          <EmptyState
+            title="No orders yet"
+            description="Your executed paper trades will appear here."
+          />
         ) : (
-          <div className="mt-3 overflow-x-auto">
+          <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>
-                <tr className="text-[10px] uppercase tracking-wider text-muted">
+                <tr className="text-[10px] font-medium uppercase tracking-wider text-muted">
                   <th className="px-2 py-2">Time</th>
                   <th className="px-2 py-2">Symbol</th>
                   <th className="px-2 py-2">Side</th>
@@ -410,7 +418,7 @@ export default function PaperTradingPage() {
               </thead>
               <tbody className="font-mono">
                 {orders.slice(0, 50).map((o) => (
-                  <tr key={o.id} className="border-t border-border/60">
+                  <tr key={o.id} className="border-t border-border/60 transition-colors hover:bg-panel-2/50">
                     <td className="px-2 py-1.5">{fmtTime(o.created_at)}</td>
                     <td className="px-2 py-1.5">{o.symbol}</td>
                     <td
@@ -422,14 +430,58 @@ export default function PaperTradingPage() {
                     </td>
                     <td className="px-2 py-1.5">{o.quantity}</td>
                     <td className="px-2 py-1.5">{fmtPrice(o.price)}</td>
-                    <td className="px-2 py-1.5 text-muted">{o.status}</td>
+                    <td className="px-2 py-1.5">
+                      <Badge
+                        tone={
+                          o.status === "filled"
+                            ? "bull"
+                            : o.status === "rejected"
+                              ? "bear"
+                              : "muted"
+                        }
+                      >
+                        {o.status}
+                      </Badge>
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
         )}
-      </div>
+      </Card>
+    </div>
+  );
+}
+
+function Row({
+  label,
+  value,
+  className = "",
+  accent = false,
+}: {
+  label: string;
+  value: string;
+  className?: string;
+  accent?: boolean;
+}) {
+  return (
+    <div
+      className={`flex items-center justify-between rounded-lg px-1 py-1 ${
+        accent ? "bg-panel-2 px-3" : ""
+      }`}
+    >
+      <span className="text-xs text-muted">{label}</span>
+      <span className={`font-mono text-sm ${className}`}>{value}</span>
+    </div>
+  );
+}
+
+function Stat({ label, value, className = "" }: { label: string; value: string; className?: string }) {
+  return (
+    <div className="rounded-lg border border-border bg-panel-2 px-3 py-2">
+      <div className="text-[10px] font-medium uppercase tracking-wider text-muted">{label}</div>
+      <div className={`mt-0.5 font-mono text-sm ${className}`}>{value}</div>
     </div>
   );
 }

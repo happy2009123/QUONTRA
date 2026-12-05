@@ -29,6 +29,7 @@ class Trade:
     pnl: float
     pnl_pct: float
     reason: str
+    confidence: int = 0  # signal confidence (0-100) at entry
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -40,6 +41,7 @@ class Trade:
             "pnl": round(self.pnl, 6),
             "pnl_pct": round(self.pnl_pct, 6),
             "reason": self.reason,
+            "confidence": self.confidence,
         }
 
 
@@ -52,6 +54,7 @@ class BacktestConfig:
     starting_equity: float = 10_000.0
     max_concurrent: int = 1
     warmup: int = 60  # bars skipped so indicators are mature
+    min_confidence: int = 0  # skip entries below this signal confidence (0 = off)
 
 
 @dataclass
@@ -192,6 +195,7 @@ class BacktestEngine:
                             pnl=pnl,
                             pnl_pct=pnl / position["notional"] if position["notional"] else 0,
                             reason=reason,
+                            confidence=position.get("confidence", 0),
                         )
                     )
                     position = None
@@ -214,7 +218,8 @@ class BacktestEngine:
 
                 # --- execute at NEXT bar open (no look-ahead) ---
                 if sr.direction in (BUY, SELL) and sr.entry is not None \
-                        and sr.stop_loss is not None and sr.targets:
+                        and sr.stop_loss is not None and sr.targets \
+                        and sr.confidence >= cfg.min_confidence:
                     if i + 1 < len(candles):
                         open_bar = candles[i + 1]
                         side = "long" if sr.direction == BUY else "short"
@@ -244,6 +249,7 @@ class BacktestEngine:
                             "notional": notional,
                             "entry_time": open_bar.time,
                             "signal_index": i,
+                            "confidence": sr.confidence,
                         }
 
             # track equity curve (mark-to-market on close)
@@ -280,6 +286,7 @@ class BacktestEngine:
                     pnl=gross - cost,
                     pnl_pct=(gross - cost) / position["notional"],
                     reason="end_of_data",
+                    confidence=position.get("confidence", 0),
                 )
             )
 

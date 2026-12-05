@@ -5,6 +5,20 @@ Last verified: full `next build` passes (exit 0), `npm run lint` passes (0 error
 10 advisory warnings), backend `pytest tests -q` → **117 passed**.
 Live deployments verified: `web-jfco.vercel.app` + `quontra.onrender.com`.
 
+**UI/UX overhaul (commit `81dd7b2`)**: professional redesign across all pages —
+`lucide-react` icons everywhere (replaced unicode glyphs), shared primitives in
+`components/ui.tsx` (`PageHeader`, `Card`, `Button`, `Skeleton`, `EmptyState`,
+`Badge`, `Field`, `StatusDot`), global toast system (`components/Toast.tsx`,
+wired in root layout), new SVG logo mark (`components/Logo.tsx`), reworked sidebar
+(grouped nav + active gold indicator + user chip) and desktop `TopBar` (live feed
+health pill + UTC clock), friendly service-status component
+(`components/ServiceStatus.tsx`, raw backend keys humanized on dashboard/settings),
+skeleton loading states, success/error toasts on every mutating action (paper
+orders, monitor start/stop, status updates, settings saves, backtest runs,
+analyses), equity-curve area fill, landing stats fixed (117 tests), auth pages
+with logo + spinner. Lint 0 errors / 10 advisory warnings; `next build` passes;
+CI green; Vercel deploy verified live.
+
 ---
 
 ## Phase tracker

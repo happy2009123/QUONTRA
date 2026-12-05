@@ -19,6 +19,33 @@ analyses), equity-curve area fill, landing stats fixed (117 tests), auth pages
 with logo + spinner. Lint 0 errors / 10 advisory warnings; `next build` passes;
 CI green; Vercel deploy verified live.
 
+**Performance + profitability (commits `2e8aed2`, `1b3f34c`, `52f4f07`)**:
+- *Engine optimization*: backtest hot paths rewritten to O(n) with **bit-identical
+  outputs** — `find_swings` genexpr → tight loops, BOS/CHOCH swing tracking via
+  dict lookups, FVG/order-block mitigation via suffix min/max arrays,
+  `liquidity_sweeps` via monotonic deques, append-only strategy window (no
+  per-bar slice rebuild, strategy skipped while in position), incremental
+  `atr()` memo (id-keyed, bounded FIFO). Verified by freezing 800 candles to
+  disk and diffing old-code vs new-code outputs: **31/31 strategies identical**;
+  pytest 117 passed. Speed: full 31-strategy sweep 126.5s → 25–32s (≈4×),
+  `mstruct` 11.4s → 0.5s (≈22×), `atr` 546 calls → 0.014s; 2000-bar runs now
+  1.5–6s per strategy (was 55–180s) — enables full cross-market sweeps in ~14 min.
+- *Cross-market validation*: all 31 strategies × 5 markets (BTC/ETH/SOL 1h,
+  NIFTY50 1D, EUR/USD 1h), 2000 bars each, realistic costs → robust winners
+  (net>0 & PF≥1.2 in ≥3/5 markets): **swing (4/5, +9.6k), breaker (4/5, +3.4k),
+  sd (4/5), sma (3/5, +1.5k), swing2 (3/5)**; worst: fvg, scalp, mstruct, vwap.
+  Shipped as `recommended: true` on `GET /api/strategies` (`RECOMMENDED` set in
+  `strategies/__init__.py`) with UI surfacing: ★ badge + sort-to-top in
+  `StrategyPanel` and the backtest strategy select, gold "Recommended — validated
+  across 5 markets" pill; asserted in `test_api.py`.
+- *Confidence experiment (honest result)*: every backtest trade now records the
+  signal's `confidence` (0–100) and `BacktestConfig.min_confidence` can gate
+  entries (default 0 = off, behavior-identical). Precision-by-confidence on
+  frozen BTC data: 614/647 trades are already 80+ (win 50.8%); 70–79 bucket
+  loses (−480); no monotonic relationship → the coarse `score_confidence` has no
+  gating power, so the gate is **shipped default-off and not exposed via API**;
+  the recommended-strategy set is the profitability lever, not the gate.
+
 ---
 
 ## Phase tracker
@@ -119,7 +146,7 @@ CI green; Vercel deploy verified live.
 - **Render keepalive**: when `RENDER_EXTERNAL_URL` is set (Render sets it automatically), the API self-pings `/health` every 10 minutes so the free tier never spins down while monitors are active.
 - **Password reset + email confirmation**: "Forgot password?" on `/login` → Supabase reset mail → `/reset-password` (PKCE code exchanged in middleware). Confirmation links land on `/` and redirect to `/dashboard`.
 - **External alert channels**: per-user **Telegram bot** + **generic webhook** (Discord/Slack/Zapier) delivery from `quontra_api/channels.py`, configured under Settings → Alert channels, with a "Send test alert" button. Delivery honors per-kind enable/min-confidence prefs; failures never block signal generation.
-- **Deep-history backtests**: Hyperliquid candles paginate up to 20k bars; `bars` param on `POST /api/backtest` (500–20000, default 2000); backtest UI offers 1k/2k/5k (5k ≈ 1 min — the engine is O(n²) by design: no look-ahead, per-bar recompute).
+- **Deep-history backtests**: Hyperliquid candles paginate up to 20k bars; `bars` param on `POST /api/backtest` (500–20000, default 2000); backtest UI offers 1k/2k/5k (engine hot paths are now O(n) — see Performance entry; 2000-bar runs take seconds per strategy).
 - **CI**: `.github/workflows/ci.yml` runs pytest (Python 3.12) + eslint + `next build` on every push/PR to `main`.
 - **Keyless multi-market**: `YahooAdapter` powers India + Forex out of the box; closed-session freshness is relaxed only when the market reports closed (crypto 24/7 path unchanged).
 - **Session auth hardening**: Supabase signs user session tokens with **ES256** — `auth.py` dispatches on the JWT alg (HS256 via `SUPABASE_JWT_SECRET`; ES256/RS256 via cached JWKS from `/auth/v1/.well-known/jwks.json`, `audience=authenticated`), fixing the login/dashboard 401 loop. Frontend `request()` retries token hydration, refreshes once on 401, and a 10s sessionStorage bounce-guard clears the session instead of redirect-looping; `/login` shows the backend's rejection reason.
@@ -146,7 +173,9 @@ CI green; Vercel deploy verified live.
 - `python -m pytest tests -q` in `apps/api` → **117 passed** (incl. ES256 session-token tests and XFF rate-limit keying tests).
 - Live probes: candles 200 for all 10 timeframes across crypto/india/forex (incl. previously-failing crypto `1D`/`1W` and forex `EUR/USD 1D`), quotes, session status, 759/16/16 instruments, strategies count 31, `/health` reports yahoo providers + `database:connected`.
 - **Automated e2e battery** (`quontra_e2e.py`): 29/29 unauthenticated checks pass — full market surface, auth enforcement (401), all 10 frontend routes (public 200, protected `307 → /login?next=…`), WS live quote, HS256 anon key. The **authenticated battery** (paper/analyze/backtest/signals/monitors/channels) is blocked until the test user `quontra.e2e@gmail.com` is confirmed in Supabase Dashboard → Authentication → Users (email confirmation is on; anonymous sign-ins disabled). After confirming, run `python quontra_e2e.py` to complete it — session tokens are ES256, exercising the JWKS auth path end-to-end.
-- CI green on `7bdf281` (Linux native-binaries install step works around the win32-only lockfile).
+- CI green on `2e8aed2` / `1b3f34c` / `52f4f07` (Linux native-binaries install step works around the win32-only lockfile).
+- **Frozen-input equivalence proof**: 800 BTC 1h candles serialized to disk; old-code vs new-code full 31-strategy backtest outputs diffed → 31/31 byte-identical.
+- **5-market validation sweep** (31 strategies × BTC/ETH/SOL/NIFTY50/EURUSD, 2000 bars, realistic costs) completed in 864s; ranking persisted in the session artifacts; recommended set live on Render (`/api/strategies` returns `recommended=[sma, sd, swing, breaker, swing2]`) and Vercel deployment for `1b3f34c` completed.
 
 ---
 

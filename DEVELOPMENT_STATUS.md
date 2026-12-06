@@ -45,6 +45,27 @@ CI green; Vercel deploy verified live.
   loses (−480); no monotonic relationship → the coarse `score_confidence` has no
   gating power, so the gate is **shipped default-off and not exposed via API**;
   the recommended-strategy set is the profitability lever, not the gate.
+- *Signal-quality report* (5 markets × 2000 bars; precision = profitable-trade
+  rate, recall = oracle ±2×ATR/48-bar opportunities captured by ≥1 strategy,
+  accuracy = per-bar stance vs oracle): all-31 **P=40.7% R=94.0% F1=56.7
+  Acc=24.9% but net −59k**; recommended-5 **P=40.4% R=40.5% F1=39.7
+  Acc=23.0% net +16.3k**; **per-market validated (top strategies for THAT
+  symbol: BTC displacement/swing/intraday/atr/breaker, ETH swing/sma/bb/
+  breaker/ema, SOL swing/premdisc/intraday/sr/sma, NIFTY50 swing/breaker/crt/
+  sma/swing2, EUR/USD brk/sd) → P=53.5% R=40.3% F1=41.0 Acc=27.5%
+  exp +26.8/trade net +34.9k** — best on every metric except raw recall;
+  ensemble-agreement mode tested (P=50.8% but R=4.1%) and rejected as default.
+  Caveat: retrospective/in-sample selection from the same sweep (not a
+  live-forward claim); metrics are informational, not financial advice.
+- *Per-market recommendations shipped* (`70b9e44`): `GET /api/strategies?
+  market=&symbol=` returns ordered `market_recommended` + per-strategy
+  `market_recommended` flag (validated per-symbol sets, market-union fallback,
+  global set last — never invents per-symbol claims); StrategyPanel refetches
+  with market/symbol, sorts ★★/★/rest, shows the gold "★ Top strategy for this
+  market" pill, and auto-selects the market's top strategy on load/market
+  change (chart + backtest pages both default away from `supertrend`, which
+  validation ranked 0/5 markets, −2.5k). Tests assert the exact BTC set and
+  both fallbacks; lint 0/10; build passes; CI green; Render + Vercel verified.
 
 ---
 
@@ -175,7 +196,7 @@ CI green; Vercel deploy verified live.
 - **Automated e2e battery** (`quontra_e2e.py`): 29/29 unauthenticated checks pass — full market surface, auth enforcement (401), all 10 frontend routes (public 200, protected `307 → /login?next=…`), WS live quote, HS256 anon key. The **authenticated battery** (paper/analyze/backtest/signals/monitors/channels) is blocked until the test user `quontra.e2e@gmail.com` is confirmed in Supabase Dashboard → Authentication → Users (email confirmation is on; anonymous sign-ins disabled). After confirming, run `python quontra_e2e.py` to complete it — session tokens are ES256, exercising the JWKS auth path end-to-end.
 - CI green on `2e8aed2` / `1b3f34c` / `52f4f07` (Linux native-binaries install step works around the win32-only lockfile).
 - **Frozen-input equivalence proof**: 800 BTC 1h candles serialized to disk; old-code vs new-code full 31-strategy backtest outputs diffed → 31/31 byte-identical.
-- **5-market validation sweep** (31 strategies × BTC/ETH/SOL/NIFTY50/EURUSD, 2000 bars, realistic costs) completed in 864s; ranking persisted in the session artifacts; recommended set live on Render (`/api/strategies` returns `recommended=[sma, sd, swing, breaker, swing2]`) and Vercel deployment for `1b3f34c` completed.
+- **5-market validation sweep** (31 strategies × BTC/ETH/SOL/NIFTY50/EURUSD, 2000 bars, realistic costs) completed in 864s; ranking persisted in the session artifacts; recommended set live on Render (`/api/strategies` returns `recommended=[sma, sd, swing, breaker, swing2]` + per-market `market_recommended`) and Vercel deployments for `1b3f34c` and `70b9e44` completed.
 
 ---
 

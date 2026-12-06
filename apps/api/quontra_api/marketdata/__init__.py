@@ -68,9 +68,20 @@ class MarketDataService:
         return await self.adapter(market).list_instruments()
 
     async def candles(
-        self, market: Market | str, symbol: str, timeframe: str, limit: int = 300
+        self,
+        market: Market | str,
+        symbol: str,
+        timeframe: str,
+        limit: int = 300,
+        end_time: int | None = None,
     ) -> list[Candle]:
-        candles = await self.adapter(market).get_candles(symbol, timeframe, limit)
+        candles = await self.adapter(market).get_candles(
+            symbol, timeframe, limit, end_time=end_time
+        )
+        # Historical pages intentionally end in the past — skip recency only.
+        if end_time is not None:
+            validate_candles(candles, timeframe, allow_stale=True)
+            return candles
         try:
             validate_candles(candles, timeframe)
         except MarketDataError as exc:

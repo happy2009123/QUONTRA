@@ -390,14 +390,21 @@ async def get_candles(
     market: str,
     symbol: str = Query(min_length=1),
     tf: str = Query(default="1h"),
-    limit: int = Query(default=300, ge=10, le=1500),
+    limit: int = Query(default=300, ge=10, le=5000),
+    end_time: int | None = Query(
+        default=None,
+        ge=0,
+        description="Unix seconds — return candles strictly before this time (history paging)",
+    ),
     request: Request = None,
 ) -> dict[str, Any]:
     check_rate(request)
     if tf not in TIMEFRAME_SECONDS:
         raise HTTPException(status_code=400, detail=f"Unsupported timeframe: {tf}")
     try:
-        candles = await md_service.candles(market, symbol, tf, limit=limit)
+        candles = await md_service.candles(
+            market, symbol, tf, limit=limit, end_time=end_time
+        )
     except DataNotConfigured as exc:
         raise HTTPException(status_code=503, detail=str(exc))
     except MarketDataError as exc:

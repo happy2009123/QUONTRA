@@ -298,6 +298,34 @@ def test_hyperliquid_parse_candles():
     assert candles[0].time < candles[1].time
 
 
+def test_hyperliquid_end_time_filters_strictly_before():
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode())
+        # end_time must bound the snapshot request
+        assert body["req"]["endTime"] <= 1_700_000_060_000
+        return httpx.Response(200, json=[
+            {"t": 1_700_000_000_000, "o": "100", "h": "110", "l": "95",
+             "c": "105", "v": "1"},
+            {"t": 1_700_000_060_000, "o": "105", "h": "112", "l": "104",
+             "c": "111", "v": "2"},
+            {"t": 1_700_000_120_000, "o": "111", "h": "113", "l": "110",
+             "c": "112", "v": "3"},
+        ])
+
+    async def run():
+        adapter = HyperliquidAdapter("https://api.hyperliquid.xyz", "wss://test")
+        adapter._client = make_hl_client(handler)
+        # end_time = 1_700_000_060 → only the bar at 1_700_000_000 is kept
+        candles = await adapter.get_candles(
+            "BTC", "1m", limit=100, end_time=1_700_000_060
+        )
+        await adapter.close()
+        return candles
+
+    candles = asyncio.run(run())
+    assert [c.time for c in candles] == [1_700_000_000]
+
+
 def test_hyperliquid_display_timeframes_map_to_native_intervals():
     seen: list[str] = []
 

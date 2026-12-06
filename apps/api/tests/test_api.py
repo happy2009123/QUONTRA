@@ -98,6 +98,28 @@ def test_invalid_timeframe_rejected(client):
     assert r.status_code == 400
 
 
+def test_candles_end_time_pages_older_history(client):
+    """end_time returns only candles strictly before that unix second."""
+    r = client.get(
+        "/api/markets/crypto/candles",
+        params={"symbol": "TEST:AAA", "tf": "1h", "limit": 100},
+    )
+    assert r.status_code == 200
+    full = r.json()["candles"]
+    assert len(full) == 100
+    cut = full[50]["time"]
+    r2 = client.get(
+        "/api/markets/crypto/candles",
+        params={"symbol": "TEST:AAA", "tf": "1h", "limit": 100, "end_time": cut},
+    )
+    assert r2.status_code == 200
+    page = r2.json()["candles"]
+    assert page, "expected an older page"
+    times = [c["time"] for c in page]
+    assert all(t < cut for t in times)
+    assert times == sorted(times)
+
+
 def test_quote_endpoint(client):
     r = client.get("/api/markets/crypto/quote", params={"symbol": "TEST:AAA"})
     assert r.status_code == 200

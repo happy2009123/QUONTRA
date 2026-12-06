@@ -17,6 +17,7 @@ import {
   type ISeriesMarkersPluginApi,
   type SeriesMarker,
   type Time,
+  type LogicalRange,
 } from "lightweight-charts";
 import { fetchCandles, wsUrl, type AnalyzeResponse, type CandlesResponse } from "@/lib/api";
 import type { Market, Timeframe } from "@/lib/types";
@@ -91,7 +92,7 @@ interface Props {
   onStatusChange?: (status: ChartStatus) => void;
   /** hide the built-in header — parents can render a custom one */
   hideHeader?: boolean;
-  /** candle lookback limit (default 400, backend max 1500) */
+  /** candle lookback limit for the first page (default 800; older pages lazy-load on scroll) */
   limit?: number;
   /** notified whenever the newest candle changes (REST load + live ticks) */
   onLastCandle?: (c: LastCandle | null) => void;
@@ -140,6 +141,11 @@ function PriceChart({
   const registerApiRef = useRef(registerApi);
   const candlesRef = useRef<CandlesResponse["candles"]>([]);
   const indSeriesRef = useRef<Map<string, ISeriesApi<"Line">[]>>(new Map());
+  const historyLoadingRef = useRef(false);
+  const hasMoreHistoryRef = useRef(true);
+  const historyGenRef = useRef(0);
+  const rebuildIndRef = useRef(false);
+  const [historyLoading, setHistoryLoading] = useState(false);
   useEffect(() => {
     onLastCandleRef.current = onLastCandle;
   }, [onLastCandle]);
@@ -235,14 +241,17 @@ function PriceChart({
   }, []);
 
   // ------------------------------------------------- indicator overlays
-  // runs when indicators change OR after candles load/reload
+  // runs when indicators change OR after candles load/reload/history prepend
   const candlesGen = status.candleCount;
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
     const wanted = new Set(indicators);
+    // full rebuild when candle data changes; selective when only keys change
+    const rebuild = rebuildIndRef.current;
+    rebuildIndRef.current = false;
     for (const [key, seriesArr] of indSeriesRef.current) {
-      if (!wanted.has(key)) {
+      if (rebuild || !wanted.has(key)) {
         for (const s of seriesArr) {
           try {
             chart.removeSeries(s);
@@ -325,10 +334,20 @@ function PriceChart({
 
   // ------------------------------------------------- load candles (REST)
   const loadCandles = useCallback(async () => {
+    const gen = ++historyGenRef.current;
+    historyLoadingRef.current = false;
+    hasMoreHistoryRef.current = true;
+    setHistoryLoading(false);
     updateStatus({ loading: true, error: null });
     publishLast(null);
     try {
-      const data: CandlesResponse = await fetchCandles(market, symbol, timeframe, limit ?? 400);
+      const data: CandlesResponse = await fetchCandles(
+        market,
+        symbol,
+        timeframe,
+        limit ?? 800
+      );
+      if (gen !== historyGenRef.current) return; // superseded (tf/symbol changed)
       const cs = candleSeriesRef.current;
       const vs = volumeSeriesRef.current;
       if (!cs || !vs) return;
@@ -350,6 +369,7 @@ function PriceChart({
       chartRef.current?.timeScale().fitContent();
       const last = data.candles[data.candles.length - 1];
       publishLast(last ?? null);
+      rebuildIndRef.current = true;
       updateStatus({
         loading: false,
         source: data.source,
@@ -359,6 +379,7 @@ function PriceChart({
         candleCount: data.candles.length,
       });
     } catch (e) {
+      if (gen !== historyGenRef.current) return;
       updateStatus({
         loading: false,
         error: e instanceof Error ? e.message : "Failed to load candles",
@@ -370,6 +391,97 @@ function PriceChart({
   useEffect(() => {
     loadCandles();
   }, [loadCandles]);
+
+  // --------------------------- lazy history: prepend older bars on scroll-left
+  const loadOlderHistory = useCallback(async () => {
+    if (historyLoadingRef.current || !hasMoreHistoryRef.current) return;
+    const existing = candlesRef.current;
+    if (existing.length === 0) return;
+    const gen = historyGenRef.current;
+    historyLoadingRef.current = true;
+    setHistoryLoading(true);
+    try {
+      const firstTime = existing[0].time;
+      const pageSize = 500;
+      const data = await fetchCandles(
+        market,
+        symbol,
+        timeframe,
+        pageSize,
+        firstTime // strictly before our oldest bar
+      );
+      if (gen !== historyGenRef.current) return;
+      const older = data.candles.filter((c) => c.time < firstTime);
+      if (older.length === 0 || data.candles.length < pageSize) {
+        hasMoreHistoryRef.current = false;
+        return;
+      }
+      const cs = candleSeriesRef.current;
+      const vs = volumeSeriesRef.current;
+      const chart = chartRef.current;
+      if (!cs || !vs || !chart) return;
+
+      const range = chart.timeScale().getVisibleLogicalRange();
+      const merged = [...older, ...existing];
+      candlesRef.current = merged;
+
+      cs.setData(
+        merged.map((c) => ({
+          time: c.time as UTCTimestamp,
+          open: c.open,
+          high: c.high,
+          low: c.low,
+          close: c.close,
+        }))
+      );
+      vs.setData(
+        merged.map((c) => ({
+          time: c.time as UTCTimestamp,
+          value: c.volume,
+          color:
+            c.close >= c.open
+              ? "rgba(22,199,132,0.35)"
+              : "rgba(234,57,67,0.35)",
+        }))
+      );
+      // keep the viewport pinned where the user was looking
+      if (range) {
+        chart.timeScale().setVisibleLogicalRange({
+          from: range.from + older.length,
+          to: range.to + older.length,
+        });
+      }
+      rebuildIndRef.current = true;
+      updateStatus({ candleCount: merged.length });
+    } catch {
+      /* transient fetch failure — next scroll retries */
+    } finally {
+      if (gen === historyGenRef.current) {
+        historyLoadingRef.current = false;
+        setHistoryLoading(false);
+      }
+    }
+  }, [market, symbol, timeframe, updateStatus]);
+
+  // subscribe once per chart instance; loadOlderHistory identity changes are
+  // tracked via a ref so we don't tear down the subscription every render
+  const loadOlderRef = useRef(loadOlderHistory);
+  useEffect(() => {
+    loadOlderRef.current = loadOlderHistory;
+  }, [loadOlderHistory]);
+
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const ts = chart.timeScale();
+    const handler = (range: LogicalRange | null) => {
+      if (!range) return;
+      // near the left edge → fetch the previous page of history
+      if (range.from <= 30) void loadOlderRef.current();
+    };
+    ts.subscribeVisibleLogicalRangeChange(handler);
+    return () => ts.unsubscribeVisibleLogicalRangeChange(handler);
+  }, []);
 
   // ------------------------------------------------- grid / volume toggles
   useEffect(() => {
@@ -689,6 +801,11 @@ function PriceChart({
         {status.loading && (
           <div className="absolute inset-0 flex items-center justify-center bg-panel/70 text-sm text-muted">
             Loading {symbol} · {timeframe}…
+          </div>
+        )}
+        {!status.loading && historyLoading && (
+          <div className="pointer-events-none absolute left-2 top-2 rounded border border-border bg-panel/90 px-2 py-1 text-[10px] text-muted">
+            Loading history…
           </div>
         )}
       </div>

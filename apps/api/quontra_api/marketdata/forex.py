@@ -105,7 +105,11 @@ class ForexAdapter(MarketDataAdapter):
         return instruments
 
     async def get_candles(
-        self, symbol: str, timeframe: str, limit: int = 300
+        self,
+        symbol: str,
+        timeframe: str,
+        limit: int = 300,
+        end_time: int | None = None,
     ) -> list[Candle]:
         if timeframe not in TIMEFRAME_SECONDS:
             raise MarketDataError(f"Unsupported timeframe: {timeframe}")
@@ -117,20 +121,21 @@ class ForexAdapter(MarketDataAdapter):
             "30m": "30min",
             "1h": "1h",
             "2h": "1h",
-            "4h": "4h",
+            "4h": "1h",
             "1D": "1day",
             "1W": "1week",
         }
         outputsize = min(max(limit, 5), 5000)
-        raw = await self._get(
-            "/time_series",
-            {
-                "symbol": symbol.replace("/", ""),
-                "interval": interval_map[timeframe],
-                "outputsize": outputsize,
-                "timezone": "UTC",
-            },
-        )
+        params: dict[str, Any] = {
+            "symbol": symbol.replace("/", ""),
+            "interval": interval_map[timeframe],
+            "outputsize": outputsize,
+            "timezone": "UTC",
+        }
+        if end_time is not None and self.provider == "twelvedata":
+            # Twelve Data accepts unix end_date for historical pages
+            params["end_date"] = str(int(end_time))
+        raw = await self._get("/time_series", params)
         candles: list[Candle] = []
         for row in raw.get("values", []) if isinstance(raw, dict) else []:
             try:
@@ -153,6 +158,9 @@ class ForexAdapter(MarketDataAdapter):
             except (KeyError, TypeError, ValueError):
                 continue
         candles.sort(key=lambda c: c.time)
+        if end_time is not None:
+            candles = [c for c in candles if c.time < int(end_time)]
+            candles = candles[-limit:] if limit and len(candles) > limit else candles
         return candles
 
     async def get_quote(self, symbol: str) -> Quote:

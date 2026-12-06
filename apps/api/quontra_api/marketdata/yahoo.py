@@ -156,11 +156,24 @@ class YahooAdapter(MarketDataAdapter):
         return [buckets[k] for k in sorted(order)]
 
     # ------------------------------------------------------------- REST
-    async def _chart(self, yahoo_symbol: str, interval: str, range_: str) -> dict[str, Any]:
+    async def _chart(
+        self,
+        yahoo_symbol: str,
+        interval: str,
+        range_: str | None = None,
+        period1: int | None = None,
+        period2: int | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"interval": interval}
+        if period1 is not None and period2 is not None:
+            params["period1"] = period1
+            params["period2"] = period2
+        else:
+            params["range"] = range_ or "60d"
         try:
             resp = await self._client.get(
                 "https://query1.finance.yahoo.com/v8/finance/chart/" + yahoo_symbol,
-                params={"interval": interval, "range": range_},
+                params=params,
             )
         except httpx.HTTPError as exc:
             raise MarketDataError(f"Yahoo Finance error: {exc}") from exc
@@ -202,14 +215,28 @@ class YahooAdapter(MarketDataAdapter):
         return self._instruments
 
     async def get_candles(
-        self, symbol: str, timeframe: str, limit: int = 300
+        self,
+        symbol: str,
+        timeframe: str,
+        limit: int = 300,
+        end_time: int | None = None,
     ) -> list[Candle]:
         if timeframe not in TIMEFRAME_SECONDS:
             raise MarketDataError(f"Unsupported timeframe: {timeframe}")
         ysym = self._yahoo_symbol(symbol)
         y_interval, y_range, factor = _TF_MAP[timeframe]
         base_s = _BASE_SECONDS[y_interval]
-        result = await self._chart(ysym, y_interval, y_range)
+        if end_time is not None:
+            # historical page: request [end_time - span, end_time] via period1/2
+            span = TIMEFRAME_SECONDS[timeframe] * max(limit, 10) + base_s * 4
+            result = await self._chart(
+                ysym,
+                y_interval,
+                period1=max(int(end_time) - span, 0),
+                period2=int(end_time),
+            )
+        else:
+            result = await self._chart(ysym, y_interval, y_range)
         stamps = result.get("timestamp") or []
         quote_blocks = (result.get("indicators") or {}).get("quote") or []
         q = quote_blocks[0] if quote_blocks else {}
@@ -241,6 +268,8 @@ class YahooAdapter(MarketDataAdapter):
                 continue
         candles.sort(key=lambda c: c.time)
         candles = self._aggregate(candles, factor, base_s)
+        if end_time is not None:
+            candles = [c for c in candles if c.time < int(end_time)]
         return candles[-limit:] if limit and len(candles) > limit else candles
 
     async def get_quote(self, symbol: str) -> Quote:

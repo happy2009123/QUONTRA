@@ -140,7 +140,11 @@ class MarketDataAdapter:
         raise NotImplementedError
 
     async def get_candles(
-        self, symbol: str, timeframe: str, limit: int = 300
+        self,
+        symbol: str,
+        timeframe: str,
+        limit: int = 300,
+        end_time: int | None = None,
     ) -> list[Candle]:
         raise NotImplementedError
 

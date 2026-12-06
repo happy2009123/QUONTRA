@@ -69,14 +69,14 @@ function ytdSec(): number {
   return Math.max(86_400, Date.now() - jan1);
 }
 
-/** Pick the smallest timeframe that fits the range inside the 1500-bar API cap. */
+/** Pick the smallest timeframe that fits the range inside the first-page cap (older bars lazy-load). */
 function rangeToView(range: string): { tf: Timeframe; limit: number } {
   const sec = range === "YTD" ? ytdSec() : RANGE_SEC[range];
   for (const tf of ALL_TFS) {
     const bars = Math.ceil(sec / TF_SEC[tf]);
-    if (bars >= 20 && bars <= 1200) return { tf, limit: bars };
+    if (bars >= 20 && bars <= 1500) return { tf, limit: bars };
   }
-  return { tf: "1W", limit: 1200 };
+  return { tf: "1W", limit: 1500 };
 }
 
 /** Isolated 1s clock — never re-renders the chart panel. */

@@ -122,12 +122,16 @@ class IndiaAdapter(MarketDataAdapter):
         return name.replace(" ", "").upper()
 
     async def get_candles(
-        self, symbol: str, timeframe: str, limit: int = 300
+        self,
+        symbol: str,
+        timeframe: str,
+        limit: int = 300,
+        end_time: int | None = None,
     ) -> list[Candle]:
         self._require()
         if timeframe not in TIMEFRAME_SECONDS:
             raise MarketDataError(f"Unsupported timeframe: {timeframe}")
-        to = int(time.time())
+        to = int(end_time) if end_time else int(time.time())
         frm = to - TIMEFRAME_SECONDS[timeframe] * limit
         raw = await self._get(
             "/charts/intraday",
@@ -149,6 +153,8 @@ class IndiaAdapter(MarketDataAdapter):
             except (KeyError, IndexError, TypeError, ValueError):
                 continue
         candles.sort(key=lambda c: c.time)
+        if end_time is not None:
+            candles = [c for c in candles if c.time < int(end_time)]
         return candles
 
     async def get_quote(self, symbol: str) -> Quote:

@@ -193,10 +193,12 @@ export const fetchCandles = (
   market: Market,
   symbol: string,
   tf: Timeframe,
-  limit = 300
+  limit = 300,
+  endTime?: number
 ) =>
   request<CandlesResponse>(
-    `/api/markets/${market}/candles?symbol=${encodeURIComponent(symbol)}&tf=${tf}&limit=${limit}`,
+    `/api/markets/${market}/candles?symbol=${encodeURIComponent(symbol)}&tf=${tf}&limit=${limit}` +
+      (endTime != null ? `&end_time=${Math.floor(endTime)}` : ""),
     { auth: false }
   );
 

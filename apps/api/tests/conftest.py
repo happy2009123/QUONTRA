@@ -75,9 +75,18 @@ class FakeAdapter(MarketDataAdapter):
         self.calls.append("list_instruments")
         return [Instrument(symbol="TEST:AAA", display="TEST:AAA", market=self.market)]
 
-    async def get_candles(self, symbol: str, timeframe: str, limit: int = 300) -> list[Candle]:
+    async def get_candles(
+        self,
+        symbol: str,
+        timeframe: str,
+        limit: int = 300,
+        end_time: int | None = None,
+    ) -> list[Candle]:
         self.calls.append(f"candles:{symbol}:{timeframe}")
-        return self.candles_data[-limit:]
+        data = self.candles_data
+        if end_time is not None:
+            data = [c for c in data if c.time < int(end_time)]
+        return data[-limit:]
 
     async def get_quote(self, symbol: str) -> Quote:
         self.calls.append(f"quote:{symbol}")
@@ -106,13 +115,13 @@ class FakeAdapter(MarketDataAdapter):
 
     # --- MarketDataService-compatible facade (engine/paper services call these)
     async def candles(
-        self, market, symbol: str, timeframe: str, limit: int = 300
+        self, market, symbol: str, timeframe: str, limit: int = 300, end_time: int | None = None
     ) -> list[Candle]:
-        out = await self.get_candles(symbol, timeframe, limit)
+        out = await self.get_candles(symbol, timeframe, limit, end_time=end_time)
         # same validation contract as the real service
         from quontra_api.marketdata import validate_candles
 
-        validate_candles(out, timeframe)
+        validate_candles(out, timeframe, allow_stale=end_time is not None)
         return out
 
     async def quote(self, market, symbol: str) -> Quote:

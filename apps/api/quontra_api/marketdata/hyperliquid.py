@@ -108,7 +108,11 @@ class HyperliquidAdapter(MarketDataAdapter):
         return instruments
 
     async def get_candles(
-        self, symbol: str, timeframe: str, limit: int = 300
+        self,
+        symbol: str,
+        timeframe: str,
+        limit: int = 300,
+        end_time: int | None = None,
     ) -> list[Candle]:
         seconds = TIMEFRAME_SECONDS.get(timeframe)
         if seconds is None:
@@ -119,7 +123,8 @@ class HyperliquidAdapter(MarketDataAdapter):
         # one snapshot returns at most ~5000 candles — page backwards for deep
         # history (backtests request up to 20k bars)
         page_size = min(max(limit, 1), 5000)
-        end_ms = now
+        # end_time: historical page ending just before this unix second
+        end_ms = int(end_time) * 1000 if end_time else now
         collected: dict[int, Candle] = {}
         max_pages = min((limit + page_size - 1) // page_size + 1, 5)
         for _ in range(max_pages):
@@ -158,6 +163,8 @@ class HyperliquidAdapter(MarketDataAdapter):
             if len(batch) < page_size // 2:
                 break  # provider returned a partial page: history exhausted
         candles = sorted(collected.values(), key=lambda c: c.time)
+        if end_time is not None:
+            candles = [c for c in candles if c.time < int(end_time)]
         return candles[-limit:] if len(candles) > limit else candles
 
     async def get_quote(self, symbol: str) -> Quote:

@@ -104,17 +104,27 @@ export default function BacktestPage() {
   const [result, setResult] = useState<BacktestResult | null>(null);
 
   useEffect(() => {
-    fetchStrategies()
+    let cancelled = false;
+    fetchStrategies(market, symbol)
       .then((r) => {
+        if (cancelled) return;
+        const mr = r.market_recommended ?? [];
         setStrategies(r.strategies);
         setStrategiesLoading(false);
+        // default to the market's top validated strategy on load / market
+        // change — functional updater never clobbers a concurrent manual pick
+        setStrategy((cur) => (mr.length > 0 && !mr.includes(cur) ? mr[0] : cur));
       })
       .catch((e) => {
+        if (cancelled) return;
         setStrategies([]);
         setStrategiesLoading(false);
         setError(e instanceof Error ? e.message : "Failed to load strategies");
       });
-  }, []);
+    return () => {
+      cancelled = true;
+    };
+  }, [market, symbol]);
 
   useEffect(() => {
     const options = SYMBOLS[market];
@@ -217,10 +227,14 @@ export default function BacktestPage() {
                 <option value={strategy}>{strategyDef?.name ?? strategy}</option>
               )}
               {[...strategies]
-                .sort((a, b) => Number(b.recommended) - Number(a.recommended))
+                .sort((a, b) => {
+                  const ra = a.market_recommended ? 0 : a.recommended ? 1 : 2;
+                  const rb = b.market_recommended ? 0 : b.recommended ? 1 : 2;
+                  return ra - rb || a.name.localeCompare(b.name);
+                })
                 .map((s) => (
                   <option key={s.key} value={s.key}>
-                    {s.recommended ? "★ " : ""}
+                    {s.market_recommended ? "★★ " : s.recommended ? "★ " : ""}
                     {s.name}
                   </option>
                 ))}

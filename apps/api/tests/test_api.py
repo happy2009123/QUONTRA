@@ -45,6 +45,19 @@ def test_strategies_endpoint_lists_all(client):
     recommended = {s["key"] for s in body["strategies"] if s["recommended"]}
     assert {"swing", "breaker", "sd", "sma", "swing2"} <= recommended
     assert len(recommended) <= 10
+    # market-aware recommendations: per-symbol validated sets
+    r2 = client.get("/api/strategies?market=crypto&symbol=BTC")
+    b2 = r2.json()
+    assert b2["market_recommended"] == [
+        "displacement", "swing", "intraday", "atr", "breaker"
+    ]
+    flagged = {s["key"] for s in b2["strategies"] if s["market_recommended"]}
+    assert set(b2["market_recommended"]) == flagged
+    # unknown symbol falls back to the market union, unknown market to global
+    b3 = client.get("/api/strategies?market=forex&symbol=GBP/USD").json()
+    assert "brk" in b3["market_recommended"] and "sd" in b3["market_recommended"]
+    b4 = client.get("/api/strategies?market=metals").json()
+    assert set(b4["market_recommended"]) == recommended
 
 
 def test_instruments_endpoint(client):

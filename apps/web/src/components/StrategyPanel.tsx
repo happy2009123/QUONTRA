@@ -19,6 +19,9 @@ interface Props {
   canRun?: boolean;
   monitorActive: boolean;
   onToggleMonitor: () => void;
+  /** market/symbol context — enables per-market recommendations + default */
+  market?: string;
+  symbol?: string;
 }
 
 export default function StrategyPanel({
@@ -32,6 +35,8 @@ export default function StrategyPanel({
   canRun = true,
   monitorActive,
   onToggleMonitor,
+  market,
+  symbol,
 }: Props) {
   const [data, setData] = useState<StrategiesResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -41,17 +46,33 @@ export default function StrategyPanel({
   const [paramsError, setParamsError] = useState<string | null>(null);
 
   useEffect(() => {
-    fetchStrategies()
+    fetchStrategies(market, symbol)
       .then(setData)
       .catch((e) => setError(e.message));
-  }, []);
+  }, [market, symbol]);
 
   const strategies = data?.strategies ?? [];
   const categories = data?.categories ?? [];
+  const marketRec = data?.market_recommended ?? [];
   const filtered = category ? strategies.filter((s) => s.category === category) : strategies;
-  // cross-market validated strategies float to the top (stable sort keeps order otherwise)
-  const ordered = [...filtered].sort((a, b) => Number(b.recommended) - Number(a.recommended));
+  // per-market validated first, then cross-market recommended, then the rest
+  const ordered = [...filtered].sort((a, b) => {
+    const ra = a.market_recommended ? 0 : a.recommended ? 1 : 2;
+    const rb = b.market_recommended ? 0 : b.recommended ? 1 : 2;
+    return ra - rb || a.name.localeCompare(b.name);
+  });
   const current = strategies.find((s) => s.key === selected);
+
+  // default to the market's top validated strategy on first load / when the
+  // market or symbol context changes (never fights a manual pick afterwards)
+  useEffect(() => {
+    if (!data || marketRec.length === 0) return;
+    if (!marketRec.includes(selected)) {
+      const top = strategies.find((s) => s.key === marketRec[0]);
+      if (top) onSelect(top.key, top.name);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data, market, symbol]);
 
   // keep the selected strategy inside the active category filter
   useEffect(() => {
@@ -135,7 +156,7 @@ export default function StrategyPanel({
         >
           {ordered.map((s) => (
             <option key={s.key} value={s.key}>
-              {s.recommended ? "★ " : ""}
+              {s.market_recommended ? "★★ " : s.recommended ? "★ " : ""}
               {s.category} · {s.name}
             </option>
           ))}
@@ -146,11 +167,15 @@ export default function StrategyPanel({
             {current.description}
           </p>
         )}
-        {current?.recommended && (
+        {current?.market_recommended ? (
+          <span className="mt-2 inline-flex items-center gap-1 rounded border border-gold/50 bg-gold/10 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-gold">
+            ★★ Top strategy for this market — validated on 2000-bar backtests
+          </span>
+        ) : current?.recommended ? (
           <span className="mt-2 inline-flex items-center gap-1 rounded border border-gold/40 bg-gold/10 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-gold">
             ★ Recommended — validated across 5 markets
           </span>
-        )}
+        ) : null}
 
         <label className="mb-1.5 mt-3 block text-[10px] uppercase tracking-wider text-muted">
           Timeframe

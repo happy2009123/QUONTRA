@@ -220,6 +220,8 @@ export default function ChartPage() {
               canRun={Boolean(symbol)}
               monitorActive={monitorKey !== null}
               onToggleMonitor={toggleMonitor}
+              market={market}
+              symbol={symbol}
             />
             {chartStatus && (
               <div className="rounded-xl border border-border bg-panel px-4 py-3 text-[11px]">

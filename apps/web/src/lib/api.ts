@@ -221,6 +221,8 @@ export const fetchMarketStatus = (market: Market) =>
 export interface StrategiesResponse {
   count: number;
   categories: string[];
+  /** ordered strategy keys validated best for the requested market/symbol */
+  market_recommended?: string[];
   strategies: {
     key: string;
     name: string;
@@ -229,11 +231,16 @@ export interface StrategiesResponse {
     timeframes: Timeframe[];
     default_params: Record<string, unknown>;
     recommended: boolean;
+    market_recommended: boolean;
   }[];
 }
 
-export const fetchStrategies = () =>
-  request<StrategiesResponse>(`/api/strategies`, { auth: false });
+export const fetchStrategies = (market?: string, symbol?: string) => {
+  const qs = market
+    ? `?market=${encodeURIComponent(market)}${symbol ? `&symbol=${encodeURIComponent(symbol)}` : ""}`
+    : "";
+  return request<StrategiesResponse>(`/api/strategies${qs}`, { auth: false });
+};
 
 // ---------------------------------------------------------------- analysis
 export interface AnalyzeRequest {

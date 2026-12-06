@@ -44,7 +44,7 @@ from quontra_api.marketdata import (
 from quontra_api.monitor import SignalMonitor, WatchTarget
 from quontra_api.notifications import NotificationService, NotificationSettings
 from quontra_api.paper import PaperTradingEngine
-from quontra_api.strategies import CATEGORIES, list_strategies
+from quontra_api.strategies import CATEGORIES, list_strategies, market_recommended
 from quontra_api.supabase_client import SupabaseClient
 from quontra_api.ws import ConnectionManager
 
@@ -424,9 +424,18 @@ async def get_quote(market: str, symbol: str = Query(min_length=1), request: Req
 
 
 @app.get("/api/strategies")
-async def strategies(request: Request) -> dict[str, Any]:
+async def strategies(
+    request: Request,
+    market: str | None = None,
+    symbol: str | None = None,
+) -> dict[str, Any]:
     check_rate(request)
-    return {"count": len(list_strategies()), "categories": CATEGORIES, "strategies": list_strategies()}
+    return {
+        "count": len(list_strategies(market, symbol)),
+        "categories": CATEGORIES,
+        "strategies": list_strategies(market, symbol),
+        "market_recommended": market_recommended(market, symbol),
+    }
 
 
 @app.post("/api/analyze")

@@ -108,13 +108,36 @@ export function useMarketSnapshot(
     return () => window.clearInterval(id);
   }, [load, refreshMs]);
 
-  // live last-price updates (keeps change24h honest against the fixed baseline)
+  // live last-price updates — batched: apply at most every 400ms so quote
+  // floods cannot re-render the whole dashboard per tick
   useEffect(() => {
     if (snap.rows.length === 0) return;
     let cancelled = false;
     let ws: WebSocket | null = null;
     let reconnect: ReturnType<typeof setTimeout> | null = null;
     const symbols = snap.rows.map((r) => r.symbol);
+    const pending = new Map<string, number>();
+    let flushTimer: number | null = null;
+
+    const flush = () => {
+      if (cancelled || pending.size === 0) return;
+      const batch = new Map(pending);
+      pending.clear();
+      setSnap((prev) => ({
+        ...prev,
+        rows: prev.rows.map((r) => {
+          const last = batch.get(r.symbol);
+          if (last == null) return r;
+          return {
+            ...r,
+            last,
+            change24h: r.baseline ? ((last - r.baseline) / r.baseline) * 100 : r.change24h,
+            closes:
+              r.closes.length > 0 ? [...r.closes.slice(0, -1), last] : r.closes,
+          };
+        }),
+      }));
+    };
 
     const connect = () => {
       if (cancelled) return;
@@ -130,22 +153,7 @@ export function useMarketSnapshot(
           const msg = JSON.parse(ev.data);
           if (msg.type !== "quote" || !msg.data) return;
           const q = msg.data;
-          setSnap((prev) => ({
-            ...prev,
-            rows: prev.rows.map((r) =>
-              r.symbol === q.symbol && q.last
-                ? {
-                    ...r,
-                    last: q.last,
-                    change24h: r.baseline ? ((q.last - r.baseline) / r.baseline) * 100 : r.change24h,
-                    closes:
-                      r.closes.length > 0
-                        ? [...r.closes.slice(0, -1), q.last]
-                        : r.closes,
-                  }
-                : r
-            ),
-          }));
+          if (q.symbol && q.last) pending.set(q.symbol, q.last);
         } catch {
           /* malformed frame */
         }
@@ -155,9 +163,11 @@ export function useMarketSnapshot(
       };
     };
     connect();
+    flushTimer = window.setInterval(flush, 400);
     return () => {
       cancelled = true;
       if (reconnect) clearTimeout(reconnect);
+      if (flushTimer) clearInterval(flushTimer);
       try {
         ws?.close();
       } catch {

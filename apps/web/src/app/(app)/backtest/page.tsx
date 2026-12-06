@@ -317,16 +317,38 @@ export default function BacktestPage() {
           </Field>
 
           <Field label="Target (R)">
-            <input
-              type="number"
-              step="0.5"
-              min="0.1"
-              placeholder="Auto"
-              title="Fixed R-multiple target. Empty = structure target (higher profit); 1.5 = higher win rate"
-              value={targetR}
-              onChange={(e) => setTargetR(e.target.value)}
-              className={inputCls}
-            />
+            <div className="flex gap-1">
+              <button
+                type="button"
+                onClick={() => setTargetR("")}
+                title="Structure target — highest profit (mean WR 53.1%, net +33.7k)"
+                className={`rounded px-2 py-1.5 text-[11px] ${
+                  targetR === "" ? "bg-bull text-black" : "text-muted hover:bg-panel-2 hover:text-text"
+                }`}
+              >
+                Auto
+              </button>
+              <button
+                type="button"
+                onClick={() => setTargetR("1.0")}
+                title="Fixed 1.0R target — highest win rate in A/B (mean WR 59.5%)"
+                className={`rounded px-2 py-1.5 text-[11px] ${
+                  targetR === "1.0" ? "bg-gold text-black" : "text-muted hover:bg-panel-2 hover:text-text"
+                }`}
+              >
+                High WR
+              </button>
+              <input
+                type="number"
+                step="0.5"
+                min="0.1"
+                placeholder="R"
+                title="Custom fixed R-multiple target"
+                value={targetR}
+                onChange={(e) => setTargetR(e.target.value)}
+                className={`${inputCls} w-20`}
+              />
+            </div>
           </Field>
 
           <Field label="EMA filter">

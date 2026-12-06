@@ -1,10 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import {
   createChart,
   CandlestickSeries,
   HistogramSeries,
+  LineSeries,
   CrosshairMode,
   ColorType,
   LineStyle,
@@ -38,6 +39,49 @@ export interface LastCandle {
   volume?: number;
 }
 
+/** Live handle for parent-driven drawing / snapshot (registered on mount). */
+export interface ApiHandle {
+  chart: IChartApi;
+  series: ISeriesApi<"Candlestick">;
+}
+
+function ema(vals: number[], period: number): (number | null)[] {
+  const out: (number | null)[] = Array(vals.length).fill(null);
+  if (vals.length < period) return out;
+  const k = 2 / (period + 1);
+  let e = vals.slice(0, period).reduce((a, b) => a + b, 0) / period;
+  out[period - 1] = e;
+  for (let i = period; i < vals.length; i++) {
+    e = vals[i] * k + e * (1 - k);
+    out[i] = e;
+  }
+  return out;
+}
+
+function sma(vals: number[], period: number): (number | null)[] {
+  const out: (number | null)[] = Array(vals.length).fill(null);
+  let sum = 0;
+  for (let i = 0; i < vals.length; i++) {
+    sum += vals[i];
+    if (i >= period) sum -= vals[i - period];
+    if (i >= period - 1) out[i] = sum / period;
+  }
+  return out;
+}
+
+function toLine(
+  times: UTCTimestamp[],
+  vals: (number | null)[],
+  color: string,
+  width = 1
+): { time: UTCTimestamp; value: number }[] {
+  const pts: { time: UTCTimestamp; value: number }[] = [];
+  for (let i = 0; i < vals.length; i++) {
+    if (vals[i] != null) pts.push({ time: times[i], value: vals[i] as number });
+  }
+  return pts.map((p) => ({ ...p, color, lineWidth: width }));
+}
+
 interface Props {
   market: Market;
   symbol: string;
@@ -51,6 +95,12 @@ interface Props {
   limit?: number;
   /** notified whenever the newest candle changes (REST load + live ticks) */
   onLastCandle?: (c: LastCandle | null) => void;
+  /** overlay indicator keys: ema20 | ema50 | sma50 | bb20 */
+  indicators?: string[];
+  showGrid?: boolean;
+  showVolume?: boolean;
+  /** expose chart/series for parent drawing + screenshots */
+  registerApi?: (h: ApiHandle | null) => void;
 }
 
 export interface ChartStatus {
@@ -63,7 +113,7 @@ export interface ChartStatus {
   candleCount: number;
 }
 
-export default function PriceChart({
+function PriceChart({
   market,
   symbol,
   timeframe,
@@ -73,6 +123,10 @@ export default function PriceChart({
   hideHeader = false,
   limit,
   onLastCandle,
+  indicators = [],
+  showGrid = true,
+  showVolume = true,
+  registerApi,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -83,9 +137,15 @@ export default function PriceChart({
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onLastCandleRef = useRef(onLastCandle);
+  const registerApiRef = useRef(registerApi);
+  const candlesRef = useRef<CandlesResponse["candles"]>([]);
+  const indSeriesRef = useRef<Map<string, ISeriesApi<"Line">[]>>(new Map());
   useEffect(() => {
     onLastCandleRef.current = onLastCandle;
   }, [onLastCandle]);
+  useEffect(() => {
+    registerApiRef.current = registerApi;
+  }, [registerApi]);
 
   const [status, setStatus] = useState<ChartStatus>({
     loading: true,
@@ -161,8 +221,11 @@ export default function PriceChart({
     candleSeriesRef.current = candleSeries;
     volumeSeriesRef.current = volumeSeries;
     markersRef.current = createSeriesMarkers(candleSeries, []);
+    registerApiRef.current?.({ chart, series: candleSeries });
 
     return () => {
+      registerApiRef.current?.(null);
+      indSeriesRef.current.clear();
       chart.remove();
       chartRef.current = null;
       candleSeriesRef.current = null;
@@ -170,6 +233,95 @@ export default function PriceChart({
       markersRef.current = null;
     };
   }, []);
+
+  // ------------------------------------------------- indicator overlays
+  // runs when indicators change OR after candles load/reload
+  const candlesGen = status.candleCount;
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const wanted = new Set(indicators);
+    for (const [key, seriesArr] of indSeriesRef.current) {
+      if (!wanted.has(key)) {
+        for (const s of seriesArr) {
+          try {
+            chart.removeSeries(s);
+          } catch {
+            /* already gone */
+          }
+        }
+        indSeriesRef.current.delete(key);
+      }
+    }
+    const cs = candlesRef.current;
+    if (cs.length === 0) return;
+    const times = cs.map((c) => c.time as UTCTimestamp);
+    const closes = cs.map((c) => c.close);
+
+    const add = (key: string, seriesList: ISeriesApi<"Line">[]) => {
+      indSeriesRef.current.set(key, seriesList);
+    };
+
+    for (const key of wanted) {
+      if (indSeriesRef.current.has(key)) continue;
+      if (key === "ema20" || key === "ema50") {
+        const period = key === "ema20" ? 20 : 50;
+        const s = chart.addSeries(LineSeries, {
+          color: key === "ema20" ? "#d4af37" : "#2196f3",
+          lineWidth: 1,
+          priceLineVisible: false,
+          lastValueVisible: false,
+          crosshairMarkerVisible: false,
+        });
+        s.setData(toLine(times, ema(closes, period), key === "ema20" ? "#d4af37" : "#2196f3"));
+        add(key, [s]);
+      } else if (key === "sma50") {
+        const s = chart.addSeries(LineSeries, {
+          color: "#ff9800",
+          lineWidth: 1,
+          priceLineVisible: false,
+          lastValueVisible: false,
+          crosshairMarkerVisible: false,
+        });
+        s.setData(toLine(times, sma(closes, 50), "#ff9800"));
+        add(key, [s]);
+      } else if (key === "bb20") {
+        const mid = sma(closes, 20);
+        const upper: (number | null)[] = [];
+        const lower: (number | null)[] = [];
+        for (let i = 0; i < closes.length; i++) {
+          if (mid[i] == null) {
+            upper.push(null);
+            lower.push(null);
+            continue;
+          }
+          const slice = closes.slice(Math.max(0, i - 19), i + 1);
+          const mean = mid[i] as number;
+          const variance =
+            slice.reduce((a, v) => a + (v - mean) * (v - mean), 0) / slice.length;
+          const sd = Math.sqrt(variance);
+          upper.push(mean + 2 * sd);
+          lower.push(mean - 2 * sd);
+        }
+        const mk = (vals: (number | null)[], color: string) => {
+          const s = chart.addSeries(LineSeries, {
+            color,
+            lineWidth: 1,
+            priceLineVisible: false,
+            lastValueVisible: false,
+            crosshairMarkerVisible: false,
+          });
+          s.setData(toLine(times, vals, color));
+          return s;
+        };
+        add(key, [
+          mk(upper, "rgba(212,175,55,0.55)"),
+          mk(mid, "rgba(139,139,147,0.8)"),
+          mk(lower, "rgba(212,175,55,0.55)"),
+        ]);
+      }
+    }
+  }, [indicators, candlesGen]);
 
   // ------------------------------------------------- load candles (REST)
   const loadCandles = useCallback(async () => {
@@ -194,6 +346,7 @@ export default function PriceChart({
       }));
       cs.setData(candleData);
       vs.setData(volData);
+      candlesRef.current = data.candles;
       chartRef.current?.timeScale().fitContent();
       const last = data.candles[data.candles.length - 1];
       publishLast(last ?? null);
@@ -217,6 +370,20 @@ export default function PriceChart({
   useEffect(() => {
     loadCandles();
   }, [loadCandles]);
+
+  // ------------------------------------------------- grid / volume toggles
+  useEffect(() => {
+    chartRef.current?.applyOptions({
+      grid: {
+        vertLines: { color: showGrid ? "rgba(35,35,38,0.6)" : "transparent" },
+        horzLines: { color: showGrid ? "rgba(35,35,38,0.6)" : "transparent" },
+      },
+    });
+  }, [showGrid]);
+
+  useEffect(() => {
+    volumeSeriesRef.current?.applyOptions({ visible: showVolume });
+  }, [showVolume, status.candleCount]);
 
   // --------------------------------------- live updates via WebSocket
   useEffect(() => {
@@ -528,3 +695,5 @@ export default function PriceChart({
     </div>
   );
 }
+
+export default memo(PriceChart);

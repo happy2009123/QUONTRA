@@ -1,9 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BarChart3,
-  Calendar,
   Camera,
   Crosshair,
   Maximize2,
@@ -17,7 +16,11 @@ import {
   Type,
   Undo2,
 } from "lucide-react";
-import PriceChart, { type ChartStatus, type LastCandle } from "@/components/PriceChart";
+import PriceChart, {
+  type ApiHandle,
+  type ChartStatus,
+  type LastCandle,
+} from "@/components/PriceChart";
 import { CoinIcon } from "./bits";
 import type { AnalyzeResponse } from "@/lib/api";
 import type { Instrument, Market, Timeframe } from "@/lib/types";
@@ -49,6 +52,18 @@ const RANGE_SEC: Record<string, number> = {
   All: 5 * 365 * 86_400,
 };
 
+const TZ_LABEL = (() => {
+  try {
+    return (
+      new Intl.DateTimeFormat(undefined, { timeZoneName: "short" })
+        .formatToParts(new Date())
+        .find((p) => p.type === "timeZoneName")?.value ?? "UTC"
+    );
+  } catch {
+    return "UTC";
+  }
+})();
+
 function ytdSec(): number {
   const jan1 = new Date(new Date().getFullYear(), 0, 1).getTime();
   return Math.max(86_400, Date.now() - jan1);
@@ -64,6 +79,69 @@ function rangeToView(range: string): { tf: Timeframe; limit: number } {
   return { tf: "1W", limit: 1200 };
 }
 
+/** Isolated 1s clock — never re-renders the chart panel. */
+function Clock() {
+  const [s, setS] = useState("");
+  useEffect(() => {
+    const tick = () => {
+      const d = new Date();
+      setS(
+        d.toLocaleTimeString([], {
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+          hour12: false,
+        })
+      );
+    };
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, []);
+  return (
+    <span>
+      {s || "—"} <span className="text-muted/70">({TZ_LABEL})</span>
+    </span>
+  );
+}
+
+type Tool =
+  | "cursor"
+  | "crosshair"
+  | "trend"
+  | "draw"
+  | "text"
+  | "measure"
+  | "path"
+  | "note";
+
+interface DrawPt {
+  time: number;
+  price: number;
+}
+
+type Drawing =
+  | { id: number; type: "trend" | "measure" | "path" | "draw"; points: DrawPt[] }
+  | { id: number; type: "text" | "note"; at: DrawPt; text: string };
+
+const TOOLS: { key: Tool; icon: typeof MousePointer2; label: string }[] = [
+  { key: "cursor", icon: MousePointer2, label: "Cursor" },
+  { key: "crosshair", icon: Crosshair, label: "Crosshair" },
+  { key: "trend", icon: TrendingUp, label: "Trend line" },
+  { key: "draw", icon: PenLine, label: "Draw" },
+  { key: "text", icon: Type, label: "Text" },
+  { key: "measure", icon: Ruler, label: "Measure" },
+  { key: "path", icon: Spline, label: "Path" },
+  { key: "note", icon: StickyNote, label: "Note" },
+];
+
+const INDICATOR_OPTS = [
+  { key: "ema20", label: "EMA 20" },
+  { key: "ema50", label: "EMA 50" },
+  { key: "sma50", label: "SMA 50" },
+  { key: "bb20", label: "Bollinger 20" },
+] as const;
+
 interface Props {
   market: Market;
   symbol: string;
@@ -74,7 +152,7 @@ interface Props {
   analysis?: AnalyzeResponse | null;
 }
 
-export function ChartPanel({
+function ChartPanelBase({
   market,
   symbol,
   instruments,
@@ -87,33 +165,52 @@ export function ChartPanel({
   const [limit, setLimit] = useState<number | undefined>(undefined);
   const [last, setLast] = useState<LastCandle | null>(null);
   const [status, setStatus] = useState<ChartStatus | null>(null);
-  const [clock, setClock] = useState("");
-  const [tz, setTz] = useState("");
   const [fs, setFs] = useState(false);
 
+  const [tool, setTool] = useState<Tool>("cursor");
+  const [drawings, setDrawings] = useState<Drawing[]>([]);
+  const [pending, setPending] = useState<DrawPt[]>([]);
+  const [hover, setHover] = useState<DrawPt | null>(null);
+  const [drawTick, setDrawTick] = useState(0);
+  const [indicators, setIndicators] = useState<string[]>([]);
+  const [showInd, setShowInd] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [showGrid, setShowGrid] = useState(true);
+  const [showVolume, setShowVolume] = useState(true);
+  const [api, setApi] = useState<ApiHandle | null>(null);
+  const apiReady = api !== null;
+
+  const apiRef = useRef<ApiHandle | null>(null);
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const nextIdRef = useRef(1);
+  const lastAtRef = useRef(0);
+  const lastBufRef = useRef<LastCandle | null>(null);
+
+  // throttle OHLC legend updates — chart ticks stay smooth in lightweight-charts
+  const handleLast = useCallback((c: LastCandle | null) => {
+    if (!c) {
+      setLast(null);
+      return;
+    }
+    const now = performance.now();
+    if (now - lastAtRef.current < 400) {
+      lastBufRef.current = c;
+      return;
+    }
+    lastAtRef.current = now;
+    lastBufRef.current = null;
+    setLast(c);
+  }, []);
+
   useEffect(() => {
-    const tick = () => {
-      const d = new Date();
-      setClock(
-        d.toLocaleTimeString([], {
-          hour: "2-digit",
-          minute: "2-digit",
-          second: "2-digit",
-          hour12: false,
-        })
-      );
-      try {
-        setTz(
-          new Intl.DateTimeFormat(undefined, { timeZoneName: "short" })
-            .formatToParts(d)
-            .find((p) => p.type === "timeZoneName")?.value ?? "UTC"
-        );
-      } catch {
-        setTz("UTC");
+    const id = window.setInterval(() => {
+      const buf = lastBufRef.current;
+      if (buf && performance.now() - lastAtRef.current >= 400) {
+        lastBufRef.current = null;
+        lastAtRef.current = performance.now();
+        setLast(buf);
       }
-    };
-    tick();
-    const id = window.setInterval(tick, 1000);
+    }, 400);
     return () => window.clearInterval(id);
   }, []);
 
@@ -123,18 +220,51 @@ export function ChartPanel({
     return () => document.removeEventListener("fullscreenchange", onFs);
   }, []);
 
-  const pickRange = (r: string) => {
-    const view = rangeToView(r);
-    setRange(r);
-    setLimit(view.limit);
-    if (view.tf !== timeframe) onTimeframeChange(view.tf);
-  };
+  // redraw drawings when the visible range / scale changes
+  useEffect(() => {
+    const chart = apiRef.current?.chart;
+    if (!chart) return;
+    const h = () => setDrawTick((t) => t + 1);
+    const ts = chart.timeScale();
+    ts.subscribeVisibleTimeRangeChange(h);
+    ts.subscribeVisibleLogicalRangeChange(h);
+    return () => {
+      ts.unsubscribeVisibleTimeRangeChange(h);
+      ts.unsubscribeVisibleLogicalRangeChange(h);
+    };
+  }, [apiReady]);
 
-  const pickTf = (tf: Timeframe) => {
-    setRange(null);
-    setLimit(undefined);
-    onTimeframeChange(tf);
-  };
+  // clear drawings that no longer map to the new series
+  useEffect(() => {
+    setDrawings([]);
+    setPending([]);
+    setTool("cursor");
+  }, [symbol, timeframe]);
+
+  const registerApi = useCallback((h: ApiHandle | null) => {
+    apiRef.current = h;
+    setApi(h);
+    setDrawTick((t) => t + 1);
+  }, []);
+
+  const pickRange = useCallback(
+    (r: string) => {
+      const view = rangeToView(r);
+      setRange(r);
+      setLimit(view.limit);
+      if (view.tf !== timeframe) onTimeframeChange(view.tf);
+    },
+    [timeframe, onTimeframeChange]
+  );
+
+  const pickTf = useCallback(
+    (tf: Timeframe) => {
+      setRange(null);
+      setLimit(undefined);
+      onTimeframeChange(tf);
+    },
+    [onTimeframeChange]
+  );
 
   const displaySymbol = useMemo(() => {
     const base = symbol.split(/[:/]/)[0].toUpperCase();
@@ -153,16 +283,193 @@ export function ChartPanel({
     }
   };
 
-  const tools = [
-    { icon: MousePointer2, label: "Cursor" },
-    { icon: Crosshair, label: "Crosshair" },
-    { icon: TrendingUp, label: "Trend line" },
-    { icon: PenLine, label: "Draw" },
-    { icon: Type, label: "Text" },
-    { icon: Ruler, label: "Measure" },
-    { icon: Spline, label: "Path" },
-    { icon: StickyNote, label: "Note" },
-  ];
+  const snapshot = () => {
+    const chart = apiRef.current?.chart;
+    if (!chart) return;
+    try {
+      const shot = chart.takeScreenshot();
+      const a = document.createElement("a");
+      a.href = shot.toDataURL("image/png");
+      a.download = `${symbol.replace(/[^a-z0-9]+/gi, "-")}-${timeframe}.png`;
+      a.click();
+    } catch {
+      /* screenshot unsupported */
+    }
+  };
+
+  const undo = () => {
+    if (drawings.length > 0) {
+      setDrawings((d) => d.slice(0, -1));
+      return;
+    }
+    if (pending.length > 0) {
+      setPending([]);
+      return;
+    }
+    setIndicators((xs) => (xs.length > 0 ? xs.slice(0, -1) : xs));
+  };
+
+  const toXY = (p: DrawPt): { x: number; y: number } | null => {
+    if (!api) return null;
+    const x = api.chart.timeScale().timeToCoordinate(p.time as never);
+    const y = api.series.priceToCoordinate(p.price);
+    if (x == null || y == null) return null;
+    return { x, y };
+  };
+
+  const fromPointer = (e: React.MouseEvent): DrawPt | null => {
+    const el = overlayRef.current;
+    const h = apiRef.current;
+    if (!el || !h) return null;
+    const rect = el.getBoundingClientRect();
+    const time = h.chart.timeScale().coordinateToTime(e.clientX - rect.left);
+    const price = h.series.coordinateToPrice(e.clientY - rect.top);
+    if (time == null || price == null) return null;
+    return { time: time as number, price };
+  };
+
+  const finishTwo = (points: DrawPt[], type: "trend" | "measure") => {
+    if (points.length < 2) return;
+    setDrawings((d) => [...d, { id: nextIdRef.current++, type, points }]);
+    setPending([]);
+  };
+
+  const onOverlayClick = (e: React.MouseEvent) => {
+    const pt = fromPointer(e);
+    if (!pt) return;
+    if (tool === "text" || tool === "note") {
+      const text = window.prompt(tool === "text" ? "Label text" : "Note text");
+      if (text) {
+        setDrawings((d) => [...d, { id: nextIdRef.current++, type: tool, at: pt, text }]);
+      }
+      setTool("cursor");
+      return;
+    }
+    if (tool === "trend" || tool === "measure") {
+      const next = [...pending, pt];
+      if (next.length >= 2) finishTwo(next, tool);
+      else setPending(next);
+      return;
+    }
+    if (tool === "path" || tool === "draw") {
+      const next = [...pending, pt];
+      setPending(next);
+      // click near the first point closes the shape
+      if (next.length >= 3) {
+        const a = toXY(next[0]);
+        const b = toXY(pt);
+        if (a && b && Math.hypot(a.x - b.x, a.y - b.y) < 12) {
+          setDrawings((d) => [...d, { id: nextIdRef.current++, type: tool, points: next }]);
+          setPending([]);
+        }
+      }
+    }
+  };
+
+  const onOverlayDown = (e: React.MouseEvent) => {
+    if (tool !== "draw") return;
+    const pt = fromPointer(e);
+    if (!pt) return;
+    setPending([pt]);
+  };
+
+  const onOverlayMove = (e: React.MouseEvent) => {
+    if (tool !== "draw" && tool !== "path" && pending.length === 0) return;
+    const pt = fromPointer(e);
+    if (!pt) return;
+    setHover(pt);
+    if (tool === "draw" && pending.length > 0) {
+      const lastPt = pending[pending.length - 1];
+      if (lastPt && lastPt.time !== pt.time) setPending((p) => [...p, pt]);
+    }
+  };
+
+  const onOverlayUp = () => {
+    if (tool !== "draw" || pending.length < 2) return;
+    setDrawings((d) => [...d, { id: nextIdRef.current++, type: "draw", points: pending }]);
+    setPending([]);
+  };
+
+  const drawingActive = tool !== "cursor" && tool !== "crosshair";
+
+  const renderPoly = (pts: DrawPt[], color: string, dashed = false) => {
+    const coords = pts.map(toXY).filter((c): c is { x: number; y: number } => c !== null);
+    if (coords.length < 2) return null;
+    const d = coords.map((c, i) => `${i === 0 ? "M" : "L"}${c.x},${c.y}`).join(" ");
+    return (
+      <path
+        d={d}
+        fill="none"
+        stroke={color}
+        strokeWidth={1.5}
+        strokeDasharray={dashed ? "6 4" : undefined}
+        vectorEffect="non-scaling-stroke"
+      />
+    );
+  };
+
+  const renderDrawing = (dr: Drawing) => {
+    if (dr.type === "text" || dr.type === "note") {
+      const xy = toXY(dr.at);
+      if (!xy) return null;
+      if (dr.type === "text") {
+        return (
+          <text
+            key={dr.id}
+            x={xy.x}
+            y={xy.y}
+            fill="#e8e8ec"
+            fontSize={11}
+            fontFamily="var(--font-geist-sans), system-ui"
+          >
+            {dr.text}
+          </text>
+        );
+      }
+      return (
+        <g key={dr.id}>
+          <rect
+            x={xy.x}
+            y={xy.y - 36}
+            width={140}
+            height={36}
+            rx={4}
+            fill="rgba(212,175,55,0.15)"
+            stroke="#d4af37"
+            strokeWidth={1}
+          />
+          <text x={xy.x + 6} y={xy.y - 14} fill="#e8e8ec" fontSize={10}>
+            {dr.text.slice(0, 28)}
+          </text>
+        </g>
+      );
+    }
+    if (dr.type === "measure") {
+      if (dr.points.length < 2) return null;
+      const a = dr.points[0];
+      const b = dr.points[1];
+      if (!a || !b) return null;
+      const xy = toXY(a);
+      const pct = a.price ? ((b.price - a.price) / a.price) * 100 : 0;
+      const bars = Math.max(1, Math.round(Math.abs(b.time - a.time)));
+      return (
+        <g key={dr.id}>
+          {renderPoly(dr.points, "#d4af37", true)}
+          {xy && (
+            <text x={xy.x + 8} y={xy.y - 8} fill="#d4af37" fontSize={11} fontWeight={600}>
+              {pct >= 0 ? "+" : ""}
+              {pct.toFixed(2)}% · {bars}
+            </text>
+          )}
+        </g>
+      );
+    }
+    const color = dr.type === "trend" ? "#2196f3" : "rgba(212,175,55,0.9)";
+    if (!("points" in dr)) return null;
+    return <g key={dr.id}>{renderPoly(dr.points, color)}</g>;
+  };
+
+  const previewPts = hover ? [...pending, hover] : pending;
 
   return (
     <section className="flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-border bg-panel">
@@ -218,16 +525,57 @@ export function ChartPanel({
         </div>
 
         <div className="ml-auto flex items-center gap-1">
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                setShowInd((v) => !v);
+                setShowSettings(false);
+              }}
+              className={`flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs hover:bg-panel-2 ${
+                showInd || indicators.length > 0 ? "text-gold" : "text-muted hover:text-text"
+              }`}
+              title="Indicators"
+            >
+              <BarChart3 className="h-3.5 w-3.5" />
+              Indicators
+              {indicators.length > 0 && (
+                <span className="rounded bg-gold/20 px-1 text-[10px] text-gold">
+                  {indicators.length}
+                </span>
+              )}
+            </button>
+            {showInd && (
+              <div className="absolute right-0 top-9 z-30 w-44 rounded-lg border border-border bg-panel-2 p-1 shadow-xl">
+                {INDICATOR_OPTS.map((o) => (
+                  <button
+                    key={o.key}
+                    type="button"
+                    onClick={() =>
+                      setIndicators((xs) =>
+                        xs.includes(o.key) ? xs.filter((x) => x !== o.key) : [...xs, o.key]
+                      )
+                    }
+                    className={`flex w-full items-center justify-between rounded px-2 py-1.5 text-xs ${
+                      indicators.includes(o.key)
+                        ? "bg-gold/15 text-gold"
+                        : "text-muted hover:bg-panel hover:text-text"
+                    }`}
+                  >
+                    {o.label}
+                    <span>{indicators.includes(o.key) ? "✓" : ""}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
           <button
             type="button"
-            className="flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs text-muted hover:bg-panel-2 hover:text-text"
-            title="Indicators"
-          >
-            <BarChart3 className="h-3.5 w-3.5" />
-            Indicators
-          </button>
-          <button
-            type="button"
+            onClick={() => {
+              setShowInd(true);
+              setShowSettings(false);
+            }}
             className="rounded-md px-2 py-1.5 font-serif text-xs italic text-muted hover:bg-panel-2 hover:text-text"
             title="Functions"
           >
@@ -235,22 +583,51 @@ export function ChartPanel({
           </button>
           <button
             type="button"
-            className="rounded-md p-1.5 text-muted hover:bg-panel-2 hover:text-text"
+            onClick={undo}
+            disabled={drawings.length === 0 && pending.length === 0 && indicators.length === 0}
+            className="rounded-md p-1.5 text-muted hover:bg-panel-2 hover:text-text disabled:opacity-30"
             title="Undo"
           >
             <Undo2 className="h-3.5 w-3.5" />
           </button>
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                setShowSettings((v) => !v);
+                setShowInd(false);
+              }}
+              className={`rounded-md p-1.5 hover:bg-panel-2 ${
+                showSettings ? "text-gold" : "text-muted hover:text-text"
+              }`}
+              title="Chart settings"
+            >
+              <Settings className="h-3.5 w-3.5" />
+            </button>
+            {showSettings && (
+              <div className="absolute right-0 top-9 z-30 w-44 rounded-lg border border-border bg-panel-2 p-1 shadow-xl">
+                <button
+                  type="button"
+                  onClick={() => setShowGrid((v) => !v)}
+                  className="flex w-full items-center justify-between rounded px-2 py-1.5 text-xs text-muted hover:bg-panel hover:text-text"
+                >
+                  Grid lines <span>{showGrid ? "✓" : ""}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowVolume((v) => !v)}
+                  className="flex w-full items-center justify-between rounded px-2 py-1.5 text-xs text-muted hover:bg-panel hover:text-text"
+                >
+                  Volume <span>{showVolume ? "✓" : ""}</span>
+                </button>
+              </div>
+            )}
+          </div>
           <button
             type="button"
+            onClick={snapshot}
             className="rounded-md p-1.5 text-muted hover:bg-panel-2 hover:text-text"
-            title="Chart settings"
-          >
-            <Settings className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            className="rounded-md p-1.5 text-muted hover:bg-panel-2 hover:text-text"
-            title="Snapshot"
+            title="Snapshot (PNG)"
           >
             <Camera className="h-3.5 w-3.5" />
           </button>
@@ -269,12 +646,22 @@ export function ChartPanel({
       <div className="relative flex min-h-0 flex-1">
         {/* drawing toolbar */}
         <div className="absolute left-2 top-2 z-10 flex flex-col gap-0.5 rounded-lg border border-border bg-panel/90 p-1 backdrop-blur">
-          {tools.map(({ icon: Icon, label }) => (
+          {TOOLS.map(({ key, icon: Icon, label }) => (
             <button
-              key={label}
+              key={key}
               type="button"
               title={label}
-              className="rounded p-1.5 text-muted/80 transition-colors hover:bg-panel-2 hover:text-text"
+              onClick={() => {
+                setTool(key);
+                setPending([]);
+                setShowInd(false);
+                setShowSettings(false);
+              }}
+              className={`rounded p-1.5 transition-colors ${
+                tool === key
+                  ? "bg-gold/20 text-gold"
+                  : "text-muted/80 hover:bg-panel-2 hover:text-text"
+              }`}
             >
               <Icon className="h-3.5 w-3.5" strokeWidth={1.75} />
             </button>
@@ -311,9 +698,44 @@ export function ChartPanel({
             onStatusChange={setStatus}
             hideHeader
             limit={limit}
-            onLastCandle={setLast}
+            onLastCandle={handleLast}
+            indicators={indicators}
+            showGrid={showGrid}
+            showVolume={showVolume}
+            registerApi={registerApi}
           />
         </div>
+
+        {/* drawings overlay */}
+        <svg
+          key={drawTick}
+          className="pointer-events-none absolute inset-0 z-[5] h-full w-full pl-10"
+          aria-hidden
+        >
+          {drawings.map(renderDrawing)}
+          {previewPts.length >= 1 && hover && renderPoly(previewPts, "#d4af37", true)}
+        </svg>
+        {drawingActive && (
+          <div
+            ref={overlayRef}
+            className="absolute inset-0 z-[6] pl-10"
+            style={{ cursor: "crosshair" }}
+            onClick={onOverlayClick}
+            onMouseMove={onOverlayMove}
+            onMouseDown={onOverlayDown}
+            onMouseUp={onOverlayUp}
+            onMouseLeave={() => {
+              setHover(null);
+              if (tool === "draw" && pending.length >= 2) {
+                setDrawings((d) => [
+                  ...d,
+                  { id: nextIdRef.current++, type: "draw", points: pending },
+                ]);
+                setPending([]);
+              }
+            }}
+          />
+        )}
       </div>
 
       {/* bottom row */}
@@ -333,19 +755,14 @@ export function ChartPanel({
               {r}
             </button>
           ))}
-          <span
-            className="ml-1 rounded p-1 text-muted hover:bg-panel-2 hover:text-text"
-            title="Calendar"
-          >
-            <Calendar className="h-3.5 w-3.5" />
-          </span>
         </div>
         <div className="flex items-center gap-3 font-mono text-[11px] text-muted tabular-nums">
-          <span>
-            {clock} <span className="text-muted/70">({tz})</span>
-          </span>
+          <Clock />
         </div>
       </div>
     </section>
   );
 }
+
+export const ChartPanel = memo(ChartPanelBase);
+export default ChartPanel;

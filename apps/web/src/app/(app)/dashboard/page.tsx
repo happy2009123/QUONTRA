@@ -192,8 +192,10 @@ export default function DashboardPage() {
   }
 
   /* ------------------------------------------------------- analysis execution */
+  const runIdRef = useRef(0);
   const execute = useCallback(async () => {
     if (!strategyKey || !symbol) return;
+    const runId = ++runIdRef.current;
     setAnalyzing(true);
     try {
       const r = await runAnalysis({
@@ -204,14 +206,16 @@ export default function DashboardPage() {
         htf_timeframes: ["4h", "1D"],
         include_mtf: true,
       });
+      if (runId !== runIdRef.current) return; // a newer run superseded this one
       setAnalysis(r);
     } catch (e) {
+      if (runId !== runIdRef.current) return;
       setAnalysis(null);
       toastRef.current.error(
         e instanceof Error ? e.message : "Analysis failed"
       );
     } finally {
-      setAnalyzing(false);
+      if (runId === runIdRef.current) setAnalyzing(false);
     }
   }, [symbol, strategyKey, timeframe]);
 
@@ -222,7 +226,7 @@ export default function DashboardPage() {
     const t = window.setTimeout(() => {
       if (cancelled) return;
       void execute();
-    }, 700);
+    }, 400);
     return () => {
       cancelled = true;
       window.clearTimeout(t);

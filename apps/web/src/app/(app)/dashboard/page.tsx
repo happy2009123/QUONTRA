@@ -13,9 +13,11 @@ import {
   ProTraderPill,
   QuickActionsCard,
   ScannerCard,
-  StreakPill,
+  SignalsCard,
   TodaysPnlCard,
   WatchlistCard,
+  ActivityFeedCard,
+  AchievementsCard,
 } from "@/components/dashboard/cards";
 import { useMarketSnapshot } from "@/components/dashboard/useSnapshot";
 import { useToast } from "@/components/Toast";
@@ -364,10 +366,10 @@ export default function DashboardPage() {
 
       {/* scanner · insights · actions · pro */}
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-        <ScannerCard rows={snap.rows} loading={snap.loading} />
+        <ActivityFeedCard />
         <InsightsCard rows={snap.rows} refreshedAt={snap.refreshedAt} />
         <QuickActionsCard />
-        <ProCard />
+        <AchievementsCard />
       </div>
     </div>
   );

@@ -83,6 +83,26 @@ async def persist_signal(signal: dict[str, Any]) -> None:
         "dedupe_key": signal.get("dedupe_key"),
     }
     await db.upsert("signals", row, on_conflict="id")
+    # Also insert into global activity feed for live feed
+    try:
+        await db.insert(
+            "activity_feed",
+            {
+                "id": str(uuid.uuid4()),
+                "kind": "signal",
+                "market": signal["market"],
+                "symbol": signal["symbol"],
+                "title": f"{signal.get('direction', 'HOLD')} {signal['symbol']} · {signal.get('strategy', 'Strategy')} · {signal['timeframe']}",
+                "body": f"confidence {signal.get('confidence', 0)}% — {signal.get('explanation', '')[:120]}",
+                "meta": {
+                    "signal_id": signal["id"],
+                    "direction": signal.get("direction"),
+                    "confidence": signal.get("confidence"),
+                },
+            },
+        )
+    except Exception:
+        pass  # keep signal flow alive
 
 
 async def notify(
@@ -970,6 +990,265 @@ async def test_notification_channels(
             detail="No channel enabled — configure Telegram or a webhook first.",
         )
     return {"delivered": delivered}
+
+
+# price alerts
+# - CRUD endpoints + activity_feed insert on signal creation are in main.py above.
+
+
+# ============================================================
+# price alerts
+#- ============================================================
+@app.get("/api/alerts")
+async def get_alerts(user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    rows = await db.select(
+        "price_alerts",
+        {"user_id": f"eq.{user.id}"},
+        order="created_at.desc",
+    )
+    return {"count": len(rows), "alerts": rows}
+
+
+@app.post("/api/alerts")
+async def create_alert(
+    body: dict[str, Any],
+    user: AuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    market = body.get("market")
+    symbol = body.get("symbol")
+    condition = body.get("condition")  # "above" or "below"
+    price = body.get("price")
+    note = body.get("note", "")
+    if not market or not symbol or not condition or price is None:
+        raise HTTPException(status_code=400, detail="market, symbol, condition, price required")
+    row = {
+        "id": str(uuid.uuid4()),
+        "user_id": user.id,
+        "market": market,
+        "symbol": symbol,
+        "condition": condition,
+        "price": float(price),
+        "note": note,
+        "status": "active",
+    }
+    await db.insert("price_alerts", row)
+    return {"id": row["id"], "status": "active"}
+
+
+@app.delete("/api/alerts/{alert_id}")
+async def delete_alert(
+    alert_id: str,
+    user: AuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    await db.delete(
+        "price_alerts",
+        {"id": f"eq.{alert_id}", "user_id": f"eq.{user.id}"},
+    )
+    return {"deleted": True}
+
+
+# ============================================================
+#- live activity feed
+#- ============================================================
+@app.get("/api/feed")
+async def get_activity_feed(limit: int = Query(default=30, ge=1, le=200)) -> dict[str, Any]:
+    rows = await db.select(
+        "activity_feed",
+        {},
+        order="created_at.desc",
+        limit=limit,
+    )
+    return {"count": len(rows), "feed": rows}
+
+
+# ============================================================
+#- paper leaderboard (aggregate by realized PnL / ROI)
+#- ============================================================
+@app.get("/api/leaderboard")
+async def get_leaderboard(limit: int = Query(default=20, ge=1, le=100)) -> dict[str, Any]:
+    # paper_accounts has user_id, balance, starting_balance, realized_pnl
+    # profiles has display_name
+    users = await db.select(
+        "paper_accounts",
+        {},
+        order="updated_at.desc",
+        limit=limit * 2,  # pull extra to rank
+    )
+    # enrich with profiles display_name
+    enriched = []
+    for row in users:
+        [profile] = await db.select(
+            "profiles",
+            {"id": f"eq.{row['user_id']}"},
+        ) or [None]
+        dn = (profile or {}).get("display_name", "Unknown")
+        equity = float(row.get("balance", 0)) + float(row.get("realized_pnl", 0))
+        starting = float(row.get("starting_balance", 100000))
+        roi = (equity - starting) / starting * 100 if starting else 0.0
+        realized = float(row.get("realized_pnl", 0))
+        # compute win rate from closed positions
+        closed = await db.select(
+            "paper_positions",
+            {"user_id": f"eq.{row['user_id']}", "closed_at": "not.is.null"},
+        )
+        won = sum(1 for c in closed if float(c.get("realized_pnl", 0)) > 0)
+        lost = sum(1 for c in closed if float(c.get("realized_pnl", 0)) <= 0)
+        total = won + lost
+        wr = (won / total * 100) if total else None
+        enriched.append(
+            {
+                "user_id": row["user_id"],
+                "display_name": dn,
+                "equity": round(equity, 2),
+                "starting_balance": starting,
+                "roi": round(roi, 2),
+                "total_trades": total,
+                "win_rate": round(wr, 1) if wr is not None else None,
+                "realized_pnl": round(realized, 2),
+            }
+        )
+    # sort by roi desc, then total trades desc
+    enriched.sort(key=lambda r: (r["roi"] or -1e9), reverse=True)
+    # add rank
+    for i, r in enumerate(enriched[:limit], 1):
+        r["rank"] = i
+    # also include current user if not in top list
+    user_id = user.id
+    user_exists = any(r["user_id"] == user_id for r in enriched)
+    if not user_exists:
+        [up] = await db.select("profiles", {"id": f"eq.{user_id}"}) or [None]
+        uname = (up or {}).get("display_name", "You")
+        uequity = 100000.0  # default paper start
+        urealized = 0.0
+        # get user's paper positions closed
+        uclosed = await db.select(
+            "paper_positions",
+            {"user_id": f"eq.{user_id}", "closed_at": "not.is.null"},
+        )
+        uwon = sum(1 for c in uclosed if float(c.get("realized_pnl", 0)) > 0)
+        ulost = sum(1 for c in uclosed if float(c.get("realized_pnl", 0)) <= 0)
+        utotal = uwon + ulost
+        uroi = (uequity - 100000) / 100000 * 100 if 100000 else 0.0
+        uwr = (uwon / utotal * 100) if utotal else None
+        enriched.append(
+            {
+                "user_id": user_id,
+                "display_name": uname,
+                "equity": round(uequity, 2),
+                "starting_balance": 100000.0,
+                "roi": round(uroi, 2),
+                "total_trades": utotal,
+                "win_rate": round(uwr, 1) if uwr is not None else None,
+                "realized_pnl": round(urealized, 2),
+                "rank": "you",
+            }
+        )
+    return {"count": len(enriched), "leaderboard": enriched}
+
+
+# ============================================================
+#- achievements / streaks
+#- ============================================================
+@app.get("/api/achievements")
+async def get_achievements(user: AuthUser = Depends(get_current_user)) -> dict[str, Any]:
+    [profile] = await db.select("profiles", {"id": f"eq.{user.id}"}) or [None]
+    prefs = (profile or {}).get("preferences") or {}
+    unlocked = prefs.get("achievements", {})
+    # compute which ones to award
+    new = []
+    # count signals
+    n_signals = len(await db.select("signals", {"user_id": f"eq.{user.id}"}))
+    # count backtest runs
+    n_backtests = len(await db.select("backtest_runs", {"user_id": f"eq.{user.id}"}))
+    # paper closed positions
+    n_closed = len(await db.select("paper_positions", {"user_id": f"eq.{user.id}", "closed_at": "not.is.null"}))
+    won = sum(1 for c in await db.select("paper_positions", {"user_id": f"eq.{user.id}", "closed_at": "not.is.null"}) if float(c.get("realized_pnl", 0)) > 0)
+    net_realized = sum(float(c.get("realized_pnl", 0)) for c in await db.select("paper_positions", {"user_id": f"eq.{user.id}", "closed_at": "not.is.null"}))
+    balance = float((await db.select("paper_accounts", {"user_id": f"eq.{user.id}"}))[0].get("balance", 100000))
+    starting = float((await db.select("paper_accounts", {"user_id": f"eq.{user.id}"}))[0].get("starting_balance", 100000))
+
+    def already(key: str) -> bool:
+        return key in unlocked
+
+    # 1) first signal
+    if not already("first_signal") and n_signals >= 1:
+        prefs.setdefault("achievements", {})["first_signal"] = time.time()
+        new.append("first signal")
+
+    # 2) first backtest
+    if not already("first_backtest") and n_backtests >= 1:
+        prefs.setdefault("achievements", {})["first_backtest"] = time.time()
+        new.append("first backtest")
+
+    # 3) first paper trade
+    if not already("first_paper_trade") and n_closed >= 1:
+        prefs.setdefault("achievements", {})["first_paper_trade"] = time.time()
+        new.append("first paper trade")
+
+    # 4) 10 paper wins
+    if not already("ten_wins") and won >= 10:
+        prefs.setdefault("achievements", {})["ten_wins"] = time.time()
+        new.append("10 winning trades")
+
+    # 5) profitable paper (net > 0)
+    if not already("profitable_paper") and net_realized > 0:
+        prefs.setdefault("achievements", {})["profitable_paper"] = time.time()
+        new.append("profitable paper")
+
+    # 6) streak: last visit per day; stored in preferences streak_days array
+    today = time.strftime("%Y-%m-%d")
+    visit_days = prefs.get("streak_days", [])
+    if today not in visit_days:
+        visit_days.append(today)
+        # keep only last 90 days
+        visit_days = visit_days[-90:]
+        prefs["streak_days"] = visit_days
+        # compute streak: sort descending, count consecutive from most recent
+        sorted_days = sorted(visit_days, reverse=True)
+        streak = 0
+        expected = time.time()
+        for d in sorted_days:
+            d_date = time.strftime("%Y-%m-%d", time.strptime(d, "%Y-%m-%d"))
+            if d_date == time.strftime("%Y-%m-%d", time.localtime(expected - streak * 86400)):
+                streak += 1
+            else:
+                break
+        prefs["streak_days"] = visit_days
+        if streak >= 7 and not already("seven_day_streak"):
+            prefs.setdefault("achievements", {})["seven_day_streak"] = time.time()
+            new.append("7-day streak")
+        if streak >= 30 and not already("thirty_day_streak"):
+            prefs.setdefault("achievements", {})["thirty_day_streak"] = time.time()
+            new.append("30-day streak")
+        # always update streak_days in profile
+        await db.update("profiles", {"id": f"eq.{user.id}"}, {"preferences": prefs})
+    else:
+        # today already visited, just re-compute streak
+        sorted_days = sorted(visit_days, reverse=True)
+        streak = 0
+        for d in sorted_days:
+            d_date = time.strftime("%Y-%m-%d", time.strptime(d, "%Y-%m-%d"))
+            if d_date == time.strftime("%Y-%m-%d", time.localtime(time.time() - streak * 86400)):
+                streak += 1
+            else:
+                break
+        if streak >= 7 and not already("seven_day_streak"):
+            prefs.setdefault("achievements", {})["seven_day_streak"] = time.time()
+            new.append("7-day streak")
+        if streak >= 30 and not already("thirty_day_streak"):
+            prefs.setdefault("achievements", {})["thirty_day_streak"] = time.time()
+            new.append("30-day streak")
+
+    # persist updated preferences
+    if "achievements" in prefs or "streak_days" in prefs:
+        await db.update("profiles", {"id": f"eq.{user.id}"}, {"preferences": prefs})
+
+    return {
+        "unlocked": list(unlocked.keys()) + new,
+        "new": new,
+        "streak_days": prefs.get("streak_days", []),
+        "streak_count": streak if "streak" in dir() else 0,
+    }
 
 
 # ---------------------------------------------------------------- websocket

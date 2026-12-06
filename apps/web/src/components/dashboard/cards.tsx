@@ -19,7 +19,10 @@ import {
 import { useToast } from "@/components/Toast";
 import { CoinIcon, Sparkline } from "./bits";
 import type { SnapRow } from "./useSnapshot";
+import type { FeedItem } from "@/lib/api";
 import { fmtPct, fmtUsd } from "@/lib/format";
+import { fetchAchievements } from "@/lib/api";
+import { fetchFeed } from "@/lib/api";
 import type { CurvePoint } from "./SignalsPortfolio";
 
 /* ------------------------------------------------------------- header KPIs */
@@ -528,11 +531,122 @@ export function StreakPill({ days }: { days: number }) {
   );
 }
 
-export function ProTraderPill() {
+export function AchievementsCard() {
+  const [achievements, setAchievements] = useState<Achievement[]>([]);
+  const [newAchievements, setNewAchievements] = useState<string[]>([]);
+  const [streakDays, setStreakDays] = useState<string[]>([]);
+  const [streakCount, setStreakCount] = useState(0);
+  useEffect(() => {
+    void (async () => {
+      const data = await fetchAchievements();
+      setAchievements(data.unlocked);
+      setNewAchievements(data.new);
+      setStreakDays(data.streak_days);
+      setStreakCount(data.streak_count);
+    })();
+  }, []);
+  const unlocked = achievements.reduce((acc, a) => {
+    acc[a.key] = true;
+    return acc;
+  }, {} as Record<string, boolean>);
+  return (
+    <div className="rounded-lg border border-border bg-panel px-4 py-3">
+      <div className="flex items-center gap-2 mb-3">
+        <Flame className="h-3.5 w-3.5 text-gold" />
+        <span className="text-sm font-medium text-text">Achievements</span>
+        <span className="text-[10px] text-muted">{streakCount ? `${streakCount}+` : ""} streak</span>
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        {Object.keys(achievements).map((key) => {
+          const metadata: Record<string, { label: string; desc: string }> = {
+            first_signal: { label: "First Signal", desc: "Generated your first analysis signal" },
+            first_backtest: { label: "First Backtest", desc: "Run your first backtest" },
+            first_paper_trade: { label: "First Paper Trade", desc: "Opened your first paper position" },
+            ten_wins: { label: "10 Winning Trades", desc: "Closed 10 winning paper trades" },
+            profitable_paper: { label: "Profitable Paper", desc: "Made net positive P&L in paper trading" },
+            seven_day_streak: { label: "7-Day Streak", desc: "7 consecutive days using QUONTRA" },
+            thirty_day_streak: { label: "30-Day Streak", desc: "30 consecutive days using QUONTRA" },
+          };
+          const meta = metadata[key];
+          return (
+            <div
+              key={key}
+              className="rounded-lg border border-border bg-panel/50 p-2 text-[10px] text-muted"
+            >
+              <div className="flex items-center gap-2 mb-1">
+                <span className={unlocked[key] ? "text-bull" : "text-muted"}>
+                  {unlocked[key] ? "✓" : "○"}
+                </span>
+                <span>{meta?.label}</span>
+              </div>
+              {meta?.desc && (
+                <p className="text-[11px] text-muted/80 line-clamp-1">{meta?.desc}</p>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      {newAchievements.length > 0 && (
+        <div className="mt-2 pt-2 border-t border-border/20 text-[10px] text-gold">
+          {newAchievements.map((k) => (
+            <span key={k} className="inline-block animate-fade-in">
+              {k.replace(/_/g, " ")}
+            </span>
+          ))}
+        </div>
+      )}
+      <div className="mt-2 text-[10px] text-muted">
+        Streak: {streakDays.length} visits this streak cycle
+      </div>
+    </div>
+  );
+}
   return (
     <span className="flex items-center gap-1.5 rounded-full border border-gold/50 bg-gold/10 px-3 py-1.5 text-xs font-semibold text-gold">
       <Crown className="h-3.5 w-3.5" />
       Pro Trader
     </span>
+  );
+}
+
+export function ActivityFeedCard({limit = 15}) {
+  const [feed, setFeed] = useState<FeedItem[]>([]);
+  const [count, setCount] = useState(0);
+  useEffect(() => {
+    void (async () => {
+      const data = await fetchFeed(limit);
+      setFeed(data.feed);
+      setCount(data.count);
+    })();
+  }, [limit]);
+  if (count === 0) return null;
+  return (
+    <div className="rounded-lg border border-border bg-panel px-4 py-3">
+      <div className="flex items-center gap-2 mb-3">
+        <Zap className="h-3.5 w-3.5 text-gold" />
+        <span className="text-sm font-medium text-text">Activity Feed</span>
+        <span className="text-[10px] text-muted">{count} new</span>
+      </div>
+      <div className="space-y-2 max-h-[200px] overflow-y-auto">
+        {feed.map((item) => {
+          const truncate = (s: string) => s.length > 40 ? s.substring(0, 37) + "..." : s;
+          const kindBadge = item.kind === "signal"
+            ? <Badge className="text-bull">signal</Badge>
+            : item.kind === "alert"
+              ? <Badge className="text-bear">alert</Badge>
+              : <Badge></Badge>;
+          return (
+            <div
+              key={item.id}
+              className="flex items-center gap-2 px-2 py-1 rounded-sm border border-border/20 bg-panel/50 text-[10px] text-muted"
+            >
+              {kindBadge}
+              <span className="truncate flex-1">{truncate(item.title)}</span>
+              <span className="text-xs">{fmtTime(item.created_at)}</span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
   );
 }

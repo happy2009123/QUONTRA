@@ -406,6 +406,84 @@ export const testNotificationChannels = () =>
     method: "POST",
   });
 
+// ---------------------------------------------------------------- alerts
+export interface Alert {
+  id: string;
+  market: string;
+  symbol: string;
+  condition: "above" | "below";
+  price: number;
+  note: string;
+  status: "active" | "triggered";
+  created_at: string;
+  triggered_at?: string;
+  triggered_price?: number;
+}
+
+export const fetchAlerts = () =>
+  request<{ count: number; alerts: Alert[] }>(`/api/alerts`);
+
+export const createAlert = (body: {
+  market: string;
+  symbol: string;
+  condition: "above" | "below";
+  price: number;
+  note?: string;
+}) =>
+  request<{ id: string; status: string }>(`/api/alerts`, {
+    method: "POST",
+    body,
+  });
+
+export const deleteAlert = (id: string) =>
+  request<{ deleted: boolean }>(`/api/alerts/${id}`, { method: "DELETE" });
+
+// ---------------------------------------------------------------- activity feed
+export interface FeedItem {
+  id: string;
+  kind: "signal" | "alert" | "paper" | "system";
+  market: string;
+  symbol: string;
+  title: string;
+  body: string;
+  created_at: string;
+}
+
+export const fetchFeed = (limit = 30) =>
+  request<{ count: number; feed: FeedItem[] }>(`/api/feed?limit=${limit}`);
+
+// ---------------------------------------------------------------- leaderboard
+export interface LeaderboardEntry {
+  rank: number;
+  user_id: string;
+  display_name: string;
+  equity: number;
+  starting_balance: number;
+  roi: number;
+  total_trades: number;
+  win_rate?: number | null;
+  realized_pnl: number;
+}
+
+export const fetchLeaderboard = (limit = 20) =>
+  request<{ count: number; leaderboard: LeaderboardEntry[] }>(
+    `/api/leaderboard?limit=${limit}`
+  );
+
+// ---------------------------------------------------------------- achievements
+export interface Achievement {
+  key: string;
+  label: string;
+  description: string;
+  unlocked: boolean;
+  unlocked_at?: number;
+}
+
+export const fetchAchievements = () =>
+  request<{ unlocked: Achievement[]; new: string[]; streak_days: string[]; streak_count: number }>(
+    `/api/achievements`
+  );
+
 // ---------------------------------------------------------------- health
 export const fetchHealth = () =>
   request<{ status: string; services: Record<string, string | number> }>(`/health`, {

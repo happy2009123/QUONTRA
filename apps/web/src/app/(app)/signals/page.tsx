@@ -17,7 +17,7 @@ import {
 import type { Signal } from "@/lib/types";
 import { directionBadge, fmtPrice, fmtTime } from "@/lib/format";
 
-type Tab = "monitor" | "history";
+type Tab = "monitor" | "history" | "alerts";
 
 export default function SignalsPage() {
   const toast = useToast();
@@ -118,13 +118,13 @@ export default function SignalsPage() {
 
   return (
     <div className="space-y-4 p-4 md:p-6">
-      <PageHeader
+<PageHeader
         eyebrow="Terminal"
         title="Signals"
         description="Continuous monitoring · recalculation on fresh data · deduplicated records"
         actions={
           <div className="flex rounded-lg border border-border bg-panel p-1">
-            {(["monitor", "history"] as Tab[]).map((t) => (
+            (["monitor", "history", "alerts"] as Tab[]).map((t) => (
               <button
                 key={t}
                 onClick={() => setTab(t)}
@@ -134,7 +134,11 @@ export default function SignalsPage() {
                     : "text-muted hover:text-text"
                 }`}
               >
-                {t === "monitor" ? "Live monitors" : "History"}
+                {t === "monitor"
+                  ? "Live monitors"
+                  : t === "history"
+                    ? "History"
+                    : "Alerts"}
               </button>
             ))}
           </div>

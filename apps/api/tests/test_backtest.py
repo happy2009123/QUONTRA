@@ -145,3 +145,31 @@ def test_backtest_request_bars_bounds():
         BacktestRequest(market="crypto", symbol="BTC", strategy="rsi", bars=50_000)
     with pytest.raises(ValidationError):
         BacktestRequest(market="crypto", symbol="BTC", strategy="rsi", bars=10)
+
+
+def test_knobs_off_are_identity(engine):
+    """Default config must be byte-identical to explicit None knobs."""
+    a = run(engine, "supertrend")
+    b = run(engine, "supertrend", fixed_target_r=None, regime_ema=None)
+    assert a.to_dict() == b.to_dict()
+
+
+def test_regime_ema_too_large_filters_everything(engine):
+    res = run(engine, "supertrend", regime_ema=10_000)
+    assert res.total_trades == 0
+    assert res.win_rate == 0.0
+
+
+def test_fixed_target_r_moves_target_exits(engine):
+    base = run(engine, "supertrend")
+    tuned = run(engine, "supertrend", fixed_target_r=0.5)
+    assert tuned.total_trades >= 0
+    if base.total_trades and tuned.total_trades:
+        b = {(t["entry_time"], t["direction"]): t for t in base.trades
+             if t["reason"] == "target"}
+        n = {(t["entry_time"], t["direction"]): t for t in tuned.trades
+             if t["reason"] == "target"}
+        shared = set(b) & set(n)
+        if shared:  # closer fixed target must fill at a different price
+            k = next(iter(shared))
+            assert b[k]["exit"] != n[k]["exit"]

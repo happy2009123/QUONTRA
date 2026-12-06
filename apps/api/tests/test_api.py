@@ -53,6 +53,13 @@ def test_strategies_endpoint_lists_all(client):
     ]
     flagged = {s["key"] for s in b2["strategies"] if s["market_recommended"]}
     assert set(b2["market_recommended"]) == flagged
+    # instrument symbols (BASE/QUOTE) resolve to the validated base key
+    b5 = client.get("/api/strategies?market=crypto&symbol=BTC/USDT").json()
+    assert b5["market_recommended"] == [
+        "displacement", "swing", "intraday", "atr", "breaker"
+    ]
+    b6 = client.get("/api/strategies?market=forex&symbol=EUR/USD").json()
+    assert b6["market_recommended"] == ["brk", "sd"]
     # unknown symbol falls back to the market union, unknown market to global
     b3 = client.get("/api/strategies?market=forex&symbol=GBP/USD").json()
     assert "brk" in b3["market_recommended"] and "sd" in b3["market_recommended"]

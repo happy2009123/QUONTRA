@@ -290,6 +290,9 @@ class BacktestRequest(BaseModel):
     risk_per_trade_pct: float = 1.0
     starting_equity: float = 10_000.0
     bars: int = Field(default=2000, ge=500, le=20_000)
+    min_confidence: int = 0
+    fixed_target_r: float | None = Field(default=None, gt=0, le=20)
+    regime_ema: int | None = Field(default=None, ge=2, le=2000)
 
 
 class PaperOrderRequest(BaseModel):
@@ -516,6 +519,9 @@ async def run_backtest(
         spread_bps=body.spread_bps,
         risk_per_trade_pct=body.risk_per_trade_pct,
         starting_equity=body.starting_equity,
+        min_confidence=body.min_confidence,
+        fixed_target_r=body.fixed_target_r,
+        regime_ema=body.regime_ema,
     )
     try:
         result = await backtester.run(

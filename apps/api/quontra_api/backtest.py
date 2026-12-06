@@ -19,6 +19,21 @@ from .strategies import get_strategy, run_strategy
 from .strategies.base import BUY, SELL, StrategyContext
 
 
+def _regime_allows(
+    ema_series: list[float | None], i: int, close: float, direction: str
+) -> bool:
+    """Optional regime filter: entries only with the EMA trend.
+
+    Empty series (filter off) always allows. No mature EMA yet → skip.
+    """
+    if not ema_series:
+        return True
+    ema = ema_series[i]
+    if ema is None:
+        return False
+    return close >= ema if direction == BUY else close <= ema
+
+
 @dataclass
 class Trade:
     entry_time: int
@@ -55,6 +70,9 @@ class BacktestConfig:
     max_concurrent: int = 1
     warmup: int = 60  # bars skipped so indicators are mature
     min_confidence: int = 0  # skip entries below this signal confidence (0 = off)
+    # optional exit/entry knobs (None = off → structure target / no filter):
+    fixed_target_r: float | None = None  # target = entry ± R × stop distance
+    regime_ema: int | None = None        # only entries with the EMA trend
 
 
 @dataclass
@@ -146,6 +164,23 @@ class BacktestEngine:
         # Pre-seeded with the warmup prefix so bar i sees the full history.
         window: list[Candle] = list(candles[: cfg.warmup])
 
+        # pre-computed EMA for the optional regime filter (O(n) once)
+        ema_series: list[float | None] = []
+        if cfg.regime_ema:
+            period = cfg.regime_ema
+            closes = [c.close for c in candles]
+            alpha = 2.0 / (period + 1)
+            e = 0.0
+            for idx, cl in enumerate(closes):
+                if idx < period - 1:
+                    ema_series.append(None)
+                elif idx == period - 1:
+                    e = sum(closes[:period]) / period
+                    ema_series.append(e)
+                else:
+                    e = cl * alpha + e * (1.0 - alpha)
+                    ema_series.append(e)
+
         for i in range(cfg.warmup, len(candles)):
             bar = candles[i]
             window.append(bar)
@@ -219,7 +254,8 @@ class BacktestEngine:
                 # --- execute at NEXT bar open (no look-ahead) ---
                 if sr.direction in (BUY, SELL) and sr.entry is not None \
                         and sr.stop_loss is not None and sr.targets \
-                        and sr.confidence >= cfg.min_confidence:
+                        and sr.confidence >= cfg.min_confidence \
+                        and _regime_allows(ema_series, i, bar.close, sr.direction):
                     if i + 1 < len(candles):
                         open_bar = candles[i + 1]
                         side = "long" if sr.direction == BUY else "short"
@@ -240,6 +276,11 @@ class BacktestEngine:
                         open_cost = notional * cfg.commission_bps / 10_000
                         cost_total += open_cost
                         target = sr.targets[0]
+                        if cfg.fixed_target_r is not None:
+                            dist = risk_per_unit * cfg.fixed_target_r
+                            target = (
+                                entry + dist if side == "long" else entry - dist
+                            )
                         position = {
                             "side": side,
                             "entry": entry,

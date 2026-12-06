@@ -293,6 +293,9 @@ export interface BacktestRequest {
   risk_per_trade_pct?: number;
   starting_equity?: number;
   bars?: number;
+  min_confidence?: number;
+  fixed_target_r?: number;
+  regime_ema?: number;
 }
 
 export const runBacktest = (body: BacktestRequest) =>

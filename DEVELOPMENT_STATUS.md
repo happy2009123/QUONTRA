@@ -64,8 +64,30 @@ CI green; Vercel deploy verified live.
   with market/symbol, sorts ★★/★/rest, shows the gold "★ Top strategy for this
   market" pill, and auto-selects the market's top strategy on load/market
   change (chart + backtest pages both default away from `supertrend`, which
-  validation ranked 0/5 markets, −2.5k). Tests assert the exact BTC set and
-  both fallbacks; lint 0/10; build passes; CI green; Render + Vercel verified.
+   validation ranked 0/5 markets, −2.5k). Tests assert the exact BTC set and
+   both fallbacks; lint 0/10; build passes; CI green; Render + Vercel verified.
+- *Reference dashboard redesign shipped* (`edd0686`, no Trading Journal per
+  user): sidebar = Q logo + tagline + flat nav (Home/Live Charts/AI Analysis/
+  Strategy Lab/Market Scanner→#scanner/Portfolio/Alerts/Settings/Premium),
+  top ticker chips (BTC/ETH/SOL live quotes), welcome header w/ streak + Pro
+  pills, chart panel (custom toolbar, drawing icons, OHLC legend, range tabs)
+  + AI Market Analysis panel (strategy tabs, BUY/SELL + confidence pill,
+  Entry/SL/T1|T2), row 2 = Watchlist / Strategy Selection / Trading Signals /
+  Portfolio Overview, row 3 = Market Scanner / News & Insights (real quote-
+  generated, honest "QUONTRA Data" label) / Quick Actions / QUONTRA Pro.
+  Paper performance now returns `closed_positions` (for today's P&L + equity
+  curve). Lint 0/10, build green, 120 pytest green, CI + Vercel verified.
+- *Win-rate A/B (honest result)*: config-C sets × 5 markets × 2000 bars under
+  new default-off `BacktestConfig` knobs (`fixed_target_r`, `regime_ema`):
+  baseline (structure targets) **mean P=53.2 net +33.9k exp 25.4**;
+  **fixed 1.5R target → mean P=55.3 (+2.1pp) but net +19.5k (−43%) exp 13.0**;
+  2.0R → P=51.8; EMA100 trend filter → P=48.2 (hurts structural strategies);
+  combo → P=50.4. Win rate *can* be raised via fixed-R targets, but payoff
+  per win drops — classic WR/payoff tradeoff; **defaults unchanged
+  (profit-optimal)**, knobs exposed on `POST /api/backtest` + Backtest page
+  "Target (R)" / "EMA filter" fields (empty = Auto/Off). Also fixed
+  `market_recommended` lookup for `BASE/QUOTE` instrument symbols
+  (`BTC/USDT` → validated `BTC` set instead of the market union).
 
 ---
 

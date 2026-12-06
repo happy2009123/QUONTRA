@@ -59,9 +59,13 @@ def market_recommended(market: str | None = None, symbol: str | None = None) -> 
     did not validate get their market's evidence or the global set.
     """
     if market and symbol:
-        hit = RECOMMENDED_BY_SYMBOL.get((market, symbol))
-        if hit:
-            return list(hit)
+        # instrument symbols arrive as "BASE/QUOTE" (BTC/USDT) while validated
+        # keys store the base asset (BTC) — try exact first (EUR/USD forex key),
+        # then the base part of the pair.
+        for cand in (symbol, symbol.split("/")[0]):
+            hit = RECOMMENDED_BY_SYMBOL.get((market, cand))
+            if hit:
+                return list(hit)
     if market:
         union: list[str] = []
         for (m, _s), keys in RECOMMENDED_BY_SYMBOL.items():

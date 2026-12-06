@@ -97,6 +97,8 @@ export default function BacktestPage() {
   const [riskPct, setRiskPct] = useState(1);
   const [equity, setEquity] = useState(10_000);
   const [bars, setBars] = useState(2000);
+  const [targetR, setTargetR] = useState(""); // "" = structure target (auto)
+  const [emaFilter, setEmaFilter] = useState(""); // "" = regime filter off
   const [strategies, setStrategies] = useState<StrategiesResponse["strategies"]>([]);
   const [strategiesLoading, setStrategiesLoading] = useState(true);
   const [loading, setLoading] = useState(false);
@@ -158,6 +160,8 @@ export default function BacktestPage() {
         risk_per_trade_pct: riskPct,
         starting_equity: equity,
         bars,
+        fixed_target_r: targetR ? Number(targetR) : undefined,
+        regime_ema: emaFilter ? Number(emaFilter) : undefined,
       });
       setResult(res);
       toast.success(`Backtest complete — ${res.total_trades} trades`);
@@ -168,7 +172,7 @@ export default function BacktestPage() {
     } finally {
       setLoading(false);
     }
-  }, [market, symbol, strategy, timeframe, commission, slippage, spread, riskPct, equity, bars, toast]);
+  }, [market, symbol, strategy, timeframe, commission, slippage, spread, riskPct, equity, bars, targetR, emaFilter, toast]);
 
   return (
     <div className="space-y-4 p-4 md:p-6">
@@ -310,6 +314,32 @@ export default function BacktestPage() {
               <option value={2000}>2,000 — recommended</option>
               <option value={5000}>5,000 — deep (~1 min)</option>
             </select>
+          </Field>
+
+          <Field label="Target (R)">
+            <input
+              type="number"
+              step="0.5"
+              min="0.1"
+              placeholder="Auto"
+              title="Fixed R-multiple target. Empty = structure target (higher profit); 1.5 = higher win rate"
+              value={targetR}
+              onChange={(e) => setTargetR(e.target.value)}
+              className={inputCls}
+            />
+          </Field>
+
+          <Field label="EMA filter">
+            <input
+              type="number"
+              step="10"
+              min="2"
+              placeholder="Off"
+              title="Only trade with the EMA trend (e.g. 100). Empty = off"
+              value={emaFilter}
+              onChange={(e) => setEmaFilter(e.target.value)}
+              className={inputCls}
+            />
           </Field>
         </div>
 

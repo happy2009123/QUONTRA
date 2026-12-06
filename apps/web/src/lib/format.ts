@@ -7,6 +7,14 @@ export function fmtPrice(v: number | null | undefined): string {
   return v.toFixed(6);
 }
 
+/** Dollar-prefixed price with full grouping, e.g. $12,487.32 */
+export function fmtUsd(v: number | null | undefined, digits?: number): string {
+  if (v === null || v === undefined || Number.isNaN(v)) return "—";
+  const abs = Math.abs(v);
+  const d = digits ?? (abs >= 10_000 ? 2 : abs >= 100 ? 2 : abs >= 1 ? 4 : 6);
+  return `$${v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d })}`;
+}
+
 export function fmtPct(v: number | null | undefined, digits = 2): string {
   if (v === null || v === undefined || Number.isNaN(v)) return "—";
   return `${v >= 0 ? "+" : ""}${v.toFixed(digits)}%`;

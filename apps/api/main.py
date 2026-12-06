@@ -733,7 +733,14 @@ async def paper_performance(
         order="closed_at.desc",
         limit=500,
     )
-    return paper_engine.performance(closed)
+    result = paper_engine.performance(closed)
+    # oldest-first stream of closes so clients can build a real equity curve
+    # and compute today's realized P&L without another round trip
+    result["closed_positions"] = [
+        {"closed_at": p.get("closed_at"), "realized_pnl": float(p.get("realized_pnl") or 0)}
+        for p in sorted(closed, key=lambda p: str(p.get("closed_at") or ""))
+    ]
+    return result
 
 
 @app.post("/api/paper/reset")

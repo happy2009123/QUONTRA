@@ -29,6 +29,15 @@ function timeframeSeconds(tf: Timeframe): number {
   )[tf];
 }
 
+export interface LastCandle {
+  time: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume?: number;
+}
+
 interface Props {
   market: Market;
   symbol: string;
@@ -36,6 +45,12 @@ interface Props {
   onTimeframeChange: (tf: Timeframe) => void;
   analysis?: AnalyzeResponse | null;
   onStatusChange?: (status: ChartStatus) => void;
+  /** hide the built-in header — parents can render a custom one */
+  hideHeader?: boolean;
+  /** candle lookback limit (default 400, backend max 1500) */
+  limit?: number;
+  /** notified whenever the newest candle changes (REST load + live ticks) */
+  onLastCandle?: (c: LastCandle | null) => void;
 }
 
 export interface ChartStatus {
@@ -55,6 +70,9 @@ export default function PriceChart({
   onTimeframeChange,
   analysis,
   onStatusChange,
+  hideHeader = false,
+  limit,
+  onLastCandle,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -64,6 +82,10 @@ export default function PriceChart({
   const priceLinesRef = useRef<IPriceLine[]>([]);
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onLastCandleRef = useRef(onLastCandle);
+  useEffect(() => {
+    onLastCandleRef.current = onLastCandle;
+  }, [onLastCandle]);
 
   const [status, setStatus] = useState<ChartStatus>({
     loading: true,
@@ -75,7 +97,12 @@ export default function PriceChart({
     candleCount: 0,
   });
   const [fullscreen, setFullscreen] = useState(false);
-  const lastCandleRef = useRef<{ time: number; open: number; high: number; low: number; close: number; volume?: number } | null>(null);
+  const lastCandleRef = useRef<LastCandle | null>(null);
+
+  const publishLast = useCallback((c: LastCandle | null) => {
+    lastCandleRef.current = c;
+    onLastCandleRef.current?.(c);
+  }, []);
 
   const updateStatus = useCallback((patch: Partial<ChartStatus>) => {
     setStatus((prev) => ({ ...prev, ...patch }));
@@ -147,9 +174,9 @@ export default function PriceChart({
   // ------------------------------------------------- load candles (REST)
   const loadCandles = useCallback(async () => {
     updateStatus({ loading: true, error: null });
-    lastCandleRef.current = null;
+    publishLast(null);
     try {
-      const data: CandlesResponse = await fetchCandles(market, symbol, timeframe, 400);
+      const data: CandlesResponse = await fetchCandles(market, symbol, timeframe, limit ?? 400);
       const cs = candleSeriesRef.current;
       const vs = volumeSeriesRef.current;
       if (!cs || !vs) return;
@@ -169,7 +196,7 @@ export default function PriceChart({
       vs.setData(volData);
       chartRef.current?.timeScale().fitContent();
       const last = data.candles[data.candles.length - 1];
-      lastCandleRef.current = last ?? null;
+      publishLast(last ?? null);
       updateStatus({
         loading: false,
         source: data.source,
@@ -185,7 +212,7 @@ export default function PriceChart({
         stale: true,
       });
     }
-  }, [market, symbol, timeframe, updateStatus]);
+  }, [market, symbol, timeframe, limit, updateStatus, publishLast]);
 
   useEffect(() => {
     loadCandles();
@@ -234,7 +261,7 @@ export default function PriceChart({
                 volume: prev.volume ?? 0,
               };
               cs.update(next);
-              lastCandleRef.current = next;
+              publishLast(next);
               vs?.update({
                 time: bucket as UTCTimestamp,
                 value: next.volume,
@@ -253,7 +280,7 @@ export default function PriceChart({
                 volume: 0,
               };
               cs.update(next);
-              lastCandleRef.current = next;
+              publishLast(next);
               vs?.update({
                 time: bucket as UTCTimestamp,
                 value: 0,
@@ -420,6 +447,7 @@ export default function PriceChart({
   return (
     <div className="flex h-full min-h-0 flex-col rounded-lg border border-border bg-panel">
       {/* header */}
+      {!hideHeader && (
       <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
         <span className="text-sm font-medium text-text">{symbol}</span>
         <span className="rounded border border-border px-1.5 py-0.5 text-[10px] uppercase text-muted">
@@ -473,6 +501,7 @@ export default function PriceChart({
           </button>
         </div>
       </div>
+      )}
 
       {/* status banner */}
       {status.error && (

@@ -331,6 +331,8 @@ export const fetchPaperPerformance = () =>
     win_rate: number;
     profit_factor: number;
     net_realized: number;
+    /** oldest-first closes — build an equity curve / today's P&L from these */
+    closed_positions: { closed_at: string; realized_pnl: number }[];
   }>(`/api/paper/performance`);
 
 export const resetPaperAccount = () =>

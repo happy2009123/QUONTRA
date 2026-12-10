@@ -3,6 +3,7 @@ import { LogOut } from "lucide-react";
 import { getSession, signOut } from "@/app/auth/actions";
 import { LogoMark, Tagline, Wordmark } from "@/components/Logo";
 import { AppNav, MobileNav } from "@/components/nav";
+import { NotificationBridge } from "@/components/NotificationBridge";
 import { TopBar } from "@/components/TopBar";
 import { PremiumCard } from "@/components/PremiumCard";
 
@@ -19,6 +20,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
 
   return (
     <div className="flex h-dvh overflow-hidden">
+      <NotificationBridge />
       <aside className="hidden w-52 shrink-0 flex-col border-r border-border bg-panel md:flex">
         <div className="flex flex-col items-start gap-1 border-b border-border px-4 py-4">
           <LogoMark className="h-9 w-9" />

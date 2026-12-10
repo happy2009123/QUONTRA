@@ -2,16 +2,29 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { Activity, Radio, Search, Sparkles, Square } from "lucide-react";
+import { Activity, Bell, Plus, Radio, Search, Sparkles, Square, Trash2 } from "lucide-react";
 import SignalCard from "@/components/SignalCard";
 import { useToast } from "@/components/Toast";
-import { Badge, Button, Card, EmptyState, PageHeader, SkeletonRows, StatusDot } from "@/components/ui";
 import {
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  PageHeader,
+  SkeletonRows,
+  StatusDot,
+  inputCls,
+} from "@/components/ui";
+import {
+  createAlert,
+  deleteAlert,
+  fetchAlerts,
   fetchSignals,
   runAnalysis,
   stopMonitor,
   fetchMonitors,
   updateSignalStatus,
+  type Alert,
   type AnalyzeResponse,
 } from "@/lib/api";
 import type { Signal } from "@/lib/types";
@@ -31,6 +44,19 @@ export default function SignalsPage() {
   const [error, setError] = useState<string | null>(null);
   const [reRunning, setReRunning] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
+
+  // price alerts tab
+  const [alerts, setAlerts] = useState<Alert[]>([]);
+  const [alertsLoaded, setAlertsLoaded] = useState(false);
+  const [alertBusy, setAlertBusy] = useState(false);
+  const [showCreate, setShowCreate] = useState(false);
+  const [af, setAf] = useState({
+    market: "crypto",
+    symbol: "BTC",
+    condition: "above",
+    price: "",
+    note: "",
+  });
 
   const load = useCallback(async (showSpinner = false) => {
     if (showSpinner) setLoading(true);
@@ -113,6 +139,65 @@ export default function SignalsPage() {
       toast.error(msg);
     } finally {
       setReRunning(false);
+    }
+  };
+
+  const loadAlerts = useCallback(async () => {
+    try {
+      const r = await fetchAlerts();
+      setAlerts(r.alerts);
+      setAlertsLoaded(true);
+    } catch {
+      /* keep whatever we already have; retry on next tick */
+    }
+  }, []);
+
+  useEffect(() => {
+    if (tab !== "alerts") return;
+    void loadAlerts();
+    const t = window.setInterval(() => void loadAlerts(), 15_000);
+    return () => window.clearInterval(t);
+  }, [tab, loadAlerts]);
+
+  const handleCreateAlert = async () => {
+    const price = Number(af.price);
+    if (!af.symbol.trim() || !Number.isFinite(price) || price <= 0) {
+      toast.error("Enter a symbol and a positive trigger price");
+      return;
+    }
+    setAlertBusy(true);
+    try {
+      await createAlert({
+        market: af.market,
+        symbol: af.symbol.trim().toUpperCase(),
+        condition: af.condition as "above" | "below",
+        price,
+        note: af.note.trim() || undefined,
+      });
+      toast.success("Alert armed — you'll be notified when it triggers");
+      setShowCreate(false);
+      setAf((p) => ({ ...p, price: "", note: "" }));
+      if (typeof Notification !== "undefined" && Notification.permission === "default") {
+        void Notification.requestPermission();
+      }
+      await loadAlerts();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Failed to create alert");
+    } finally {
+      setAlertBusy(false);
+    }
+  };
+
+  const handleDeleteAlert = async (id: string) => {
+    setAlertBusy(true);
+    try {
+      await deleteAlert(id);
+      setAlerts((prev) => prev.filter((a) => a.id !== id));
+      toast.success("Alert removed");
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Failed to delete alert");
+    } finally {
+      setAlertBusy(false);
     }
   };
 
@@ -343,6 +428,147 @@ export default function SignalsPage() {
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {tab === "alerts" && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="gold" size="sm" onClick={() => setShowCreate((v) => !v)}>
+              <Plus className="h-3.5 w-3.5" />
+              {showCreate ? "Close" : "New alert"}
+            </Button>
+            <span className="text-[11px] text-muted">
+              Evaluated every 30s · delivered in-app + browser notification
+            </span>
+          </div>
+
+          {showCreate && (
+            <Card title="Arm a price alert">
+              <div className="grid gap-3 sm:grid-cols-5">
+                <label className="block">
+                  <div className="mb-1 text-[10px] font-medium uppercase tracking-wider text-muted">
+                    Market
+                  </div>
+                  <select
+                    value={af.market}
+                    onChange={(e) => setAf((p) => ({ ...p, market: e.target.value }))}
+                    className={`${inputCls} w-full`}
+                  >
+                    <option value="crypto">Crypto</option>
+                    <option value="india">India</option>
+                    <option value="forex">Forex</option>
+                  </select>
+                </label>
+                <label className="block">
+                  <div className="mb-1 text-[10px] font-medium uppercase tracking-wider text-muted">
+                    Symbol
+                  </div>
+                  <input
+                    value={af.symbol}
+                    onChange={(e) => setAf((p) => ({ ...p, symbol: e.target.value }))}
+                    placeholder="BTC"
+                    className={`${inputCls} w-full`}
+                  />
+                </label>
+                <label className="block">
+                  <div className="mb-1 text-[10px] font-medium uppercase tracking-wider text-muted">
+                    Condition
+                  </div>
+                  <select
+                    value={af.condition}
+                    onChange={(e) => setAf((p) => ({ ...p, condition: e.target.value }))}
+                    className={`${inputCls} w-full`}
+                  >
+                    <option value="above">Crosses above</option>
+                    <option value="below">Crosses below</option>
+                  </select>
+                </label>
+                <label className="block">
+                  <div className="mb-1 text-[10px] font-medium uppercase tracking-wider text-muted">
+                    Trigger price
+                  </div>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    value={af.price}
+                    onChange={(e) => setAf((p) => ({ ...p, price: e.target.value }))}
+                    placeholder="100000"
+                    className={`${inputCls} w-full font-mono`}
+                  />
+                </label>
+                <label className="block">
+                  <div className="mb-1 text-[10px] font-medium uppercase tracking-wider text-muted">
+                    Note
+                  </div>
+                  <input
+                    value={af.note}
+                    onChange={(e) => setAf((p) => ({ ...p, note: e.target.value }))}
+                    placeholder="breakout level"
+                    className={`${inputCls} w-full`}
+                  />
+                </label>
+              </div>
+              <div className="mt-3 flex gap-2">
+                <Button variant="gold" size="sm" disabled={alertBusy} onClick={() => void handleCreateAlert()}>
+                  {alertBusy ? "Arming…" : "Arm alert"}
+                </Button>
+              </div>
+            </Card>
+          )}
+
+          {!alertsLoaded && <SkeletonRows rows={3} />}
+          {alertsLoaded && alerts.length === 0 && (
+            <Card>
+              <EmptyState
+                icon={<Bell className="h-4 w-4" />}
+                title="No price alerts yet"
+                description="Arm an alert and QUONTRA watches the price for you — 24/7, even when the tab is closed."
+              />
+            </Card>
+          )}
+          {alerts.length > 0 && (
+            <div className="space-y-2">
+              {alerts.map((a) => {
+                const triggered = a.status === "triggered";
+                return (
+                  <div
+                    key={a.id}
+                    className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-panel px-4 py-3"
+                  >
+                    <StatusDot tone={triggered ? "muted" : "bull"} />
+                    <span className="text-sm font-medium">
+                      {a.symbol}
+                      <span className="ml-1.5 text-[11px] text-muted">{a.market}</span>
+                    </span>
+                    <Badge tone={a.condition === "above" ? "bull" : "bear"}>
+                      {a.condition} {fmtPrice(a.price)}
+                    </Badge>
+                    {triggered ? (
+                      <span className="font-mono text-[11px] text-muted">
+                        fired @ {fmtPrice(a.triggered_price)} · {fmtTime(a.triggered_at)}
+                      </span>
+                    ) : (
+                      <span className="text-[11px] text-bull">armed</span>
+                    )}
+                    {a.note && <span className="truncate text-[11px] text-muted">{a.note}</span>}
+                    <span className="ml-auto flex items-center gap-2">
+                      <span className="font-mono text-[10px] text-muted">{fmtTime(a.created_at)}</span>
+                      <Button
+                        variant="danger"
+                        size="sm"
+                        disabled={alertBusy}
+                        onClick={() => void handleDeleteAlert(a.id)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
     </div>

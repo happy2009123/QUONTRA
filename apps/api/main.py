@@ -21,6 +21,7 @@ import asyncio
 import time
 import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket
@@ -176,10 +177,12 @@ async def lifespan(_: FastAPI):
     monitor.start()
     heartbeat = asyncio.create_task(_heartbeat_loop())
     keepalive = asyncio.create_task(_keepalive_loop())
+    alerts = asyncio.create_task(_alerts_loop())
     yield
     await monitor.stop()
     heartbeat.cancel()
     keepalive.cancel()
+    alerts.cancel()
     await md_service.close()
     await db.close()
 
@@ -230,6 +233,91 @@ async def _keepalive_loop() -> None:
                 await client.get(f"{base}/health")
         except Exception:
             pass
+
+
+async def _check_alerts() -> None:
+    """Fire active price alerts whose threshold the live quote has crossed.
+
+    Quotes are fetched once per unique (market, symbol) per tick. The
+    status=eq.active filter on the update guarantees a row fires at most once
+    even if two ticks ever overlap.
+    """
+    rows = await db.select("price_alerts", {"status": "eq.active"}, limit=500)
+    if not rows:
+        return
+    quotes: dict[tuple[str, str], float] = {}
+    for row in rows:
+        key = (str(row.get("market") or ""), str(row.get("symbol") or ""))
+        if not key[0] or not key[1] or key in quotes:
+            continue
+        try:
+            q = await md_service.quote(key[0], key[1])
+            if q.last > 0:
+                quotes[key] = float(q.last)
+        except Exception:
+            continue  # provider hiccup — retry next tick
+    now_iso = datetime.now(timezone.utc).isoformat()
+    for row in rows:
+        key = (str(row.get("market") or ""), str(row.get("symbol") or ""))
+        px = quotes.get(key)
+        if px is None:
+            continue
+        try:
+            target = float(row.get("price"))
+            cond = str(row.get("condition"))
+        except (TypeError, ValueError):
+            continue
+        hit = (cond == "above" and px >= target) or (cond == "below" and px <= target)
+        if not hit:
+            continue
+        await db.update(
+            "price_alerts",
+            {"id": f"eq.{row['id']}", "status": "eq.active"},
+            {
+                "status": "triggered",
+                "triggered_at": now_iso,
+                "triggered_price": px,
+            },
+        )
+        title = f"{key[1]} {cond} {target:g} — now {px:g}"
+        try:
+            await db.insert(
+                "activity_feed",
+                {
+                    "id": str(uuid.uuid4()),
+                    "kind": "alert",
+                    "market": key[0],
+                    "symbol": key[1],
+                    "title": title,
+                    "body": str(row.get("note") or ""),
+                    "meta": {"alert_id": row["id"], "triggered_price": px},
+                },
+            )
+        except Exception:
+            pass  # feed insert is best-effort; the user notification still goes out
+        await notify(
+            "alert",
+            f"Price alert: {title}",
+            {
+                "market": key[0],
+                "symbol": key[1],
+                "condition": cond,
+                "target": target,
+                "price": px,
+            },
+            user_id=str(row.get("user_id") or ""),
+        )
+
+
+async def _alerts_loop() -> None:
+    while True:
+        await asyncio.sleep(30)
+        if not db.configured:
+            continue
+        try:
+            await _check_alerts()
+        except Exception:
+            pass  # keep the loop alive through transient provider/db errors
 
 
 app = FastAPI(
@@ -894,13 +982,22 @@ async def update_signal_status(
 @app.get("/api/notifications")
 async def get_notifications(
     limit: int = Query(default=50, ge=1, le=200),
+    since: int | None = Query(
+        default=None,
+        ge=0,
+        description="Unix milliseconds — only events strictly after this time (polling)",
+    ),
     user: AuthUser = Depends(get_current_user),
     request: Request = None,
 ) -> dict[str, Any]:
     check_rate(request)
+    params: dict[str, str] = {"user_id": f"eq.{user.id}"}
+    if since:
+        iso = datetime.fromtimestamp(since / 1000, tz=timezone.utc).isoformat()
+        params["created_at"] = f"gt.{iso}"
     rows = await db.select(
         "notification_events",
-        {"user_id": f"eq.{user.id}"},
+        params,
         order="created_at.desc",
         limit=limit,
     )

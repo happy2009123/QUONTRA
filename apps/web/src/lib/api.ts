@@ -371,9 +371,17 @@ export const fetchMonitors = () =>
   request<{ targets: Record<string, unknown>[] }>(`/api/signals/monitor`);
 
 // ----------------------------------------------------------- notifications
-export const fetchNotifications = (limit = 50) =>
-  request<{ count: number; notifications: Record<string, unknown>[] }>(
-    `/api/notifications?limit=${limit}`
+export interface NotificationEvent {
+  id: string;
+  kind: string;
+  title: string;
+  body: string;
+  created_at: string;
+}
+
+export const fetchNotifications = (limit = 50, since?: number) =>
+  request<{ count: number; notifications: NotificationEvent[] }>(
+    `/api/notifications?limit=${limit}${since ? `&since=${since}` : ""}`
   );
 
 export const saveNotificationSettings = (

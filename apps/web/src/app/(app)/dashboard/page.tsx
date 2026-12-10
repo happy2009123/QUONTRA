@@ -9,15 +9,13 @@ import { PortfolioCard, SignalsCard, type CurvePoint } from "@/components/dashbo
 import {
   InsightsCard,
   PortfolioValueCard,
-  ProCard,
   ProTraderPill,
   QuickActionsCard,
-  ScannerCard,
-  SignalsCard,
   TodaysPnlCard,
   WatchlistCard,
   ActivityFeedCard,
   AchievementsCard,
+  StreakPill,
 } from "@/components/dashboard/cards";
 import { useMarketSnapshot } from "@/components/dashboard/useSnapshot";
 import { useToast } from "@/components/Toast";

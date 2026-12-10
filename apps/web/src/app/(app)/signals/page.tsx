@@ -124,7 +124,7 @@ export default function SignalsPage() {
         description="Continuous monitoring · recalculation on fresh data · deduplicated records"
         actions={
           <div className="flex rounded-lg border border-border bg-panel p-1">
-            (["monitor", "history", "alerts"] as Tab[]).map((t) => (
+            {(["monitor", "history", "alerts"] as Tab[]).map((t) => (
               <button
                 key={t}
                 onClick={() => setTab(t)}

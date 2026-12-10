@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   ArrowDown,
@@ -17,10 +17,11 @@ import {
   Zap,
 } from "lucide-react";
 import { useToast } from "@/components/Toast";
+import { Badge } from "@/components/ui";
 import { CoinIcon, Sparkline } from "./bits";
 import type { SnapRow } from "./useSnapshot";
-import type { FeedItem } from "@/lib/api";
-import { fmtPct, fmtUsd } from "@/lib/format";
+import type { Achievement, FeedItem } from "@/lib/api";
+import { fmtPct, fmtTime, fmtUsd } from "@/lib/format";
 import { fetchAchievements } from "@/lib/api";
 import { fetchFeed } from "@/lib/api";
 import type { CurvePoint } from "./SignalsPortfolio";
@@ -531,6 +532,15 @@ export function StreakPill({ days }: { days: number }) {
   );
 }
 
+export function ProTraderPill() {
+  return (
+    <span className="flex items-center gap-1.5 rounded-full border border-gold/50 bg-gold/10 px-3 py-1.5 text-xs font-semibold text-gold">
+      <Crown className="h-3.5 w-3.5" />
+      Pro Trader
+    </span>
+  );
+}
+
 export function AchievementsCard() {
   const [achievements, setAchievements] = useState<Achievement[]>([]);
   const [newAchievements, setNewAchievements] = useState<string[]>([]);
@@ -601,13 +611,6 @@ export function AchievementsCard() {
     </div>
   );
 }
-  return (
-    <span className="flex items-center gap-1.5 rounded-full border border-gold/50 bg-gold/10 px-3 py-1.5 text-xs font-semibold text-gold">
-      <Crown className="h-3.5 w-3.5" />
-      Pro Trader
-    </span>
-  );
-}
 
 export function ActivityFeedCard({limit = 15}) {
   const [feed, setFeed] = useState<FeedItem[]>([]);
@@ -634,7 +637,7 @@ export function ActivityFeedCard({limit = 15}) {
             ? <Badge className="text-bull">signal</Badge>
             : item.kind === "alert"
               ? <Badge className="text-bear">alert</Badge>
-              : <Badge></Badge>;
+              : <Badge>{item.kind || "update"}</Badge>;
           return (
             <div
               key={item.id}

@@ -12,6 +12,7 @@ import { useToast } from "@/components/Toast";
 import { Badge, Button, Card, EmptyState, Field, PageHeader, SkeletonRows, inputCls } from "@/components/ui";
 import {
   closePaperPosition,
+  fetchInstruments,
   fetchPaperAccount,
   fetchPaperPerformance,
   placePaperOrder,
@@ -49,6 +50,8 @@ export default function PaperTradingPage() {
   const [riskPct, setRiskPct] = useState(1);
   const [stopLoss, setStopLoss] = useState("");
   const [takeProfit, setTakeProfit] = useState("");
+  // dynamic instrument list per market — static SYMBOLS is the fallback
+  const [marketSymbols, setMarketSymbols] = useState<Record<string, string[]>>({});
 
   const qty = qtyRaw.trim() === "" ? undefined : Number(qtyRaw);
   const quantity =
@@ -77,9 +80,26 @@ export default function PaperTradingPage() {
   }, [refresh]);
 
   useEffect(() => {
-    const options = SYMBOLS[market];
-    if (!options.includes(symbol)) setSymbol(options[0]);
-  }, [market, symbol]);
+    let cancelled = false;
+    fetchInstruments(market)
+      .then((r) => {
+        if (cancelled) return;
+        const syms = r.instruments.map((i) => i.symbol);
+        if (syms.length > 0) setMarketSymbols((prev) => ({ ...prev, [market]: syms }));
+      })
+      .catch(() => {
+        /* keep static fallback */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [market]);
+
+  const symbols = marketSymbols[market] ?? SYMBOLS[market];
+
+  useEffect(() => {
+    if (!symbols.includes(symbol)) setSymbol(symbols[0]);
+  }, [symbols, symbol]);
 
   const submitOrder = useCallback(
     async (orderSide: "buy" | "sell") => {
@@ -319,7 +339,7 @@ export default function PaperTradingPage() {
                   onChange={(e) => setSymbol(e.target.value)}
                   className={inputCls}
                 >
-                  {SYMBOLS[market].map((s) => (
+                  {symbols.map((s) => (
                     <option key={s} value={s}>
                       {s}
                     </option>

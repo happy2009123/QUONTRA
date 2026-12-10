@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { FlaskConical, Play, TrendingUp } from "lucide-react";
 import { useToast } from "@/components/Toast";
 import { Button, Card, EmptyState, Field, PageHeader, inputCls } from "@/components/ui";
-import { fetchStrategies, runBacktest, type StrategiesResponse } from "@/lib/api";
+import { fetchInstruments, fetchStrategies, runBacktest, type StrategiesResponse } from "@/lib/api";
 import { fmtCompact, fmtPct, fmtPrice } from "@/lib/format";
 import { TIMEFRAMES, type BacktestResult, type Market, type Timeframe } from "@/lib/types";
 
@@ -104,6 +104,26 @@ export default function BacktestPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<BacktestResult | null>(null);
+  // dynamic instrument list per market — static SYMBOLS is the fallback
+  const [marketSymbols, setMarketSymbols] = useState<Record<string, string[]>>({});
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchInstruments(market)
+      .then((r) => {
+        if (cancelled) return;
+        const syms = r.instruments.map((i) => i.symbol);
+        if (syms.length > 0) setMarketSymbols((prev) => ({ ...prev, [market]: syms }));
+      })
+      .catch(() => {
+        /* keep static fallback */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [market]);
+
+  const symbols = marketSymbols[market] ?? SYMBOLS[market];
 
   useEffect(() => {
     let cancelled = false;
@@ -129,9 +149,8 @@ export default function BacktestPage() {
   }, [market, symbol]);
 
   useEffect(() => {
-    const options = SYMBOLS[market];
-    if (!options.includes(symbol)) setSymbol(options[0]);
-  }, [market, symbol]);
+    if (!symbols.includes(symbol)) setSymbol(symbols[0]);
+  }, [symbols, symbol]);
 
   const strategyDef = strategies.find((s) => s.key === strategy);
   const allowedTimeframes =
@@ -212,7 +231,7 @@ export default function BacktestPage() {
 
           <Field label="Symbol">
             <select value={symbol} onChange={(e) => setSymbol(e.target.value)} className={inputCls}>
-              {SYMBOLS[market].map((s) => (
+              {symbols.map((s) => (
                 <option key={s} value={s}>
                   {s}
                 </option>

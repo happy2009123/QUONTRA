@@ -37,11 +37,26 @@ SESSION_START_S = 9 * 3600 + 15 * 60 - IST_OFFSET_S
 SESSION_END_S = 15 * 3600 + 30 * 60 - IST_OFFSET_S
 
 # display symbol -> (yahoo symbol, display name)
+# Every entry verified live against Yahoo (2026-12-10): quotes + candles.
 INDIA_CATALOG: dict[str, tuple[str, str]] = {
+    # indices
     "NIFTY50": ("^NSEI", "NIFTY 50"),
     "NIFTY": ("^NSEI", "NIFTY 50"),
     "BANKNIFTY": ("^NSEBANK", "NIFTY BANK"),
     "SENSEX": ("^BSESN", "S&P BSE SENSEX"),
+    # sector indices
+    "NIFTYIT": ("^CNXIT", "NIFTY IT"),
+    "NIFTYPHARMA": ("^CNXPHARMA", "NIFTY PHARMA"),
+    "NIFTYFMCG": ("^CNXFMCG", "NIFTY FMCG"),
+    "NIFTYMETAL": ("^CNXMETAL", "NIFTY METAL"),
+    "NIFTYAUTO": ("^CNXAUTO", "NIFTY AUTO"),
+    "NIFTYENERGY": ("^CNXENERGY", "NIFTY ENERGY"),
+    "NIFTYPSUBANK": ("^CNXPSUBANK", "NIFTY PSU BANK"),
+    "NIFTYSMLCAP": ("^CNXSC", "NIFTY SMLCAP 100"),
+    "NIFTYINFRA": ("^CNXINFRA", "NIFTY INFRA"),
+    "NIFTYREALTY": ("^CNXREALTY", "NIFTY REALTY"),
+    "NIFTYMEDIA": ("^CNXMEDIA", "NIFTY MEDIA"),
+    # equities
     "RELIANCE": ("RELIANCE.NS", "Reliance Industries"),
     "TCS": ("TCS.NS", "Tata Consultancy Services"),
     "HDFCBANK": ("HDFCBANK.NS", "HDFC Bank"),
@@ -55,6 +70,28 @@ INDIA_CATALOG: dict[str, tuple[str, str]] = {
     "AXISBANK": ("AXISBANK.NS", "Axis Bank"),
     "ASIANPAINT": ("ASIANPAINT.NS", "Asian Paints"),
     "MARUTI": ("MARUTI.NS", "Maruti Suzuki"),
+    "NTPC": ("NTPC.NS", "NTPC Limited"),
+    "WIPRO": ("WIPRO.NS", "Wipro Limited"),
+    "HCLTECH": ("HCLTECH.NS", "HCL Technologies"),
+    "TECHM": ("TECHM.NS", "Tech Mahindra"),
+    "SUNPHARMA": ("SUNPHARMA.NS", "Sun Pharmaceutical"),
+    "TITAN": ("TITAN.NS", "Titan Company"),
+    "BAJFINANCE": ("BAJFINANCE.NS", "Bajaj Finance"),
+    "ONGC": ("ONGC.NS", "Oil & Natural Gas Corp"),
+    "COALINDIA": ("COALINDIA.NS", "Coal India"),
+    "ADANIPORTS": ("ADANIPORTS.NS", "Adani Ports & SEZ"),
+    "INDUSINDBK": ("INDUSINDBK.NS", "IndusInd Bank"),
+    "HINDUNILVR": ("HINDUNILVR.NS", "Hindustan Unilever"),
+    "JSWSTEEL": ("JSWSTEEL.NS", "JSW Steel"),
+    "TATASTEEL": ("TATASTEEL.NS", "Tata Steel"),
+    "ULTRACEMCO": ("ULTRACEMCO.NS", "UltraTech Cement"),
+    "CIPLA": ("CIPLA.NS", "Cipla Limited"),
+    "DRREDDY": ("DRREDDY.NS", "Dr Reddy's Laboratories"),
+    "APOLLOHOSP": ("APOLLOHOSP.NS", "Apollo Hospitals"),
+    "BAJAJFINSV": ("BAJAJFINSV.NS", "Bajaj Finserv"),
+    "POWERGRID": ("POWERGRID.NS", "Power Grid Corporation"),
+    "NESTLEIND": ("NESTLEIND.NS", "Nestle India"),
+    "GRASIM": ("GRASIM.NS", "Grasim Industries"),
 }
 
 FOREX_CATALOG: list[str] = [
@@ -202,9 +239,9 @@ class YahooAdapter(MarketDataAdapter):
         if self.market == Market.INDIA:
             self._instruments = [
                 Instrument(symbol=key, display=name, market=Market.INDIA,
-                           metadata={"type": "index" if key in ("NIFTY50", "NIFTY", "BANKNIFTY", "SENSEX") else "equity",
+                           metadata={"type": "index" if yahoo.startswith("^") else "equity",
                                      "source": "yahoo-finance"})
-                for key, (_, name) in INDIA_CATALOG.items() if key != "NIFTY"
+                for key, (yahoo, name) in INDIA_CATALOG.items() if key != "NIFTY"
             ]
         else:
             self._instruments = [

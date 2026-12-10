@@ -417,6 +417,7 @@ export const testNotificationChannels = () =>
 // ---------------------------------------------------------------- alerts
 export interface Alert {
   id: string;
+  user_id?: string;
   market: string;
   symbol: string;
   condition: "above" | "below";
@@ -491,6 +492,60 @@ export const fetchAchievements = () =>
   request<{ unlocked: Achievement[]; new: string[]; streak_days: string[]; streak_count: number }>(
     `/api/achievements`
   );
+
+// ------------------------------------------------------------------ admin
+export interface AdminOverview {
+  counts: Record<string, number | null>;
+  alerts: { active: number; triggered: number };
+  monitors_active: number;
+  services: Record<string, string | number>;
+  access: { open: boolean; allowlist: string[] };
+  user: { id: string; email: string | null };
+}
+
+export interface AdminUser {
+  id: string;
+  email: string | null;
+  created_at: string | null;
+  last_sign_in_at: string | null;
+  confirmed: boolean;
+  provider: string | null;
+}
+
+export interface AdminNotification {
+  id: string;
+  user_id: string;
+  kind: string;
+  title: string;
+  body: string;
+  created_at: string;
+}
+
+export const fetchAdminOverview = () => request<AdminOverview>(`/api/admin/overview`);
+
+export const fetchAdminUsers = (page = 1, perPage = 25) =>
+  request<{ count: number; page: number; users: AdminUser[] }>(
+    `/api/admin/users?page=${page}&per_page=${perPage}`
+  );
+
+export const fetchAdminNotifications = (limit = 50) =>
+  request<{ count: number; notifications: AdminNotification[] }>(
+    `/api/admin/notifications?limit=${limit}`
+  );
+
+export const fetchAdminAlerts = (limit = 50) =>
+  request<{ count: number; alerts: Alert[] }>(`/api/admin/alerts?limit=${limit}`);
+
+export const fetchAdminActivity = (limit = 50) =>
+  request<{ count: number; activity: Record<string, unknown>[] }>(
+    `/api/admin/activity?limit=${limit}`
+  );
+
+export const sendBroadcast = (body: { title: string; body?: string; kind?: string }) =>
+  request<{ delivered: number; requested: number }>(`/api/admin/broadcast`, {
+    method: "POST",
+    body,
+  });
 
 // ---------------------------------------------------------------- health
 export const fetchHealth = () =>

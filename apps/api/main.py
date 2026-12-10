@@ -21,7 +21,7 @@ import asyncio
 import time
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket
@@ -1346,6 +1346,184 @@ async def get_achievements(user: AuthUser = Depends(get_current_user)) -> dict[s
         "streak_days": prefs.get("streak_days", []),
         "streak_count": streak if "streak" in dir() else 0,
     }
+
+
+# ------------------------------------------------------------------- admin
+def _admin_allowlist() -> set[str]:
+    return {e.strip().lower() for e in settings.admin_emails.split(",") if e.strip()}
+
+
+async def require_admin(user: AuthUser = Depends(get_current_user)) -> AuthUser:
+    allowed = _admin_allowlist()
+    if allowed and (not user.email or user.email.lower() not in allowed):
+        raise HTTPException(
+            status_code=403, detail="Admin access not granted for this account"
+        )
+    return user
+
+
+@app.get("/api/admin/overview")
+async def admin_overview(
+    request: Request = None, user: AuthUser = Depends(require_admin)
+) -> dict[str, Any]:
+    check_rate(request)
+    counts: dict[str, Any] = {}
+    for table in (
+        "profiles",
+        "signals",
+        "monitor_targets",
+        "price_alerts",
+        "notification_events",
+        "backtest_runs",
+        "activity_feed",
+        "paper_accounts",
+        "watchlist_items",
+    ):
+        try:
+            counts[table] = await db.count(table)
+        except Exception:
+            counts[table] = None
+    try:
+        triggered = await db.count("price_alerts", {"status": "eq.triggered"})
+    except Exception:
+        triggered = 0
+    since = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+    for key, table, filt in (
+        ("signals_24h", "signals", {"created_at": f"gt.{since}"}),
+        ("notifications_24h", "notification_events", {"created_at": f"gt.{since}"}),
+        ("activity_24h", "activity_feed", {"created_at": f"gt.{since}"}),
+    ):
+        try:
+            counts[key] = await db.count(table, filt)
+        except Exception:
+            counts[key] = None
+    health_payload = await health()
+    return {
+        "counts": counts,
+        "alerts": {
+            "active": max((counts.get("price_alerts") or 0) - triggered, 0),
+            "triggered": triggered,
+        },
+        "monitors_active": len(monitor.targets),
+        "services": health_payload.get("services", {}),
+        "access": {
+            "open": not _admin_allowlist(),
+            "allowlist": sorted(_admin_allowlist()),
+        },
+        "user": {"id": user.id, "email": user.email},
+    }
+
+
+@app.get("/api/admin/users")
+async def admin_users(
+    page: int = Query(default=1, ge=1),
+    per_page: int = Query(default=25, ge=1, le=100),
+    request: Request = None,
+    user: AuthUser = Depends(require_admin),
+) -> dict[str, Any]:
+    check_rate(request)
+    key = settings.supabase_service_role_key
+    if not settings.supabase_url or not key:
+        raise HTTPException(
+            status_code=503, detail="Supabase admin API not configured"
+        )
+    url = f"{settings.supabase_url.rstrip('/')}/auth/v1/admin/users"
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.get(
+            url,
+            params={"page": page, "per_page": per_page},
+            headers={"apikey": key, "Authorization": f"Bearer {key}"},
+        )
+    if resp.status_code >= 400:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Supabase admin API error: {resp.text[:200]}",
+        )
+    data = resp.json()
+    rows = data.get("users") or []
+    users = [
+        {
+            "id": u.get("id"),
+            "email": u.get("email"),
+            "created_at": u.get("created_at"),
+            "last_sign_in_at": u.get("last_sign_in_at"),
+            "confirmed": bool(u.get("email_confirmed_at")),
+            "provider": (u.get("app_metadata") or {}).get("provider"),
+        }
+        for u in rows
+    ]
+    return {"count": len(users), "page": page, "users": users}
+
+
+@app.get("/api/admin/notifications")
+async def admin_notifications(
+    limit: int = Query(default=50, ge=1, le=200),
+    request: Request = None,
+    user: AuthUser = Depends(require_admin),
+) -> dict[str, Any]:
+    check_rate(request)
+    rows = await db.select(
+        "notification_events", {}, order="created_at.desc", limit=limit
+    )
+    return {"count": len(rows), "notifications": rows}
+
+
+@app.get("/api/admin/alerts")
+async def admin_alerts(
+    limit: int = Query(default=50, ge=1, le=200),
+    request: Request = None,
+    user: AuthUser = Depends(require_admin),
+) -> dict[str, Any]:
+    check_rate(request)
+    rows = await db.select("price_alerts", {}, order="created_at.desc", limit=limit)
+    return {"count": len(rows), "alerts": rows}
+
+
+@app.get("/api/admin/activity")
+async def admin_activity(
+    limit: int = Query(default=50, ge=1, le=200),
+    request: Request = None,
+    user: AuthUser = Depends(require_admin),
+) -> dict[str, Any]:
+    check_rate(request)
+    rows = await db.select("activity_feed", {}, order="created_at.desc", limit=limit)
+    return {"count": len(rows), "activity": rows}
+
+
+class BroadcastIn(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    body: str = Field(default="", max_length=1000)
+    kind: str = Field(default="broadcast", max_length=40)
+
+
+@app.post("/api/admin/broadcast")
+async def admin_broadcast(
+    payload: BroadcastIn,
+    request: Request = None,
+    user: AuthUser = Depends(require_admin),
+) -> dict[str, Any]:
+    """Fan a notification out to every registered user (browser toast + feed)."""
+    check_rate(request)
+    if not db.configured:
+        raise HTTPException(status_code=503, detail="Database not configured")
+    profiles = await db.select("profiles", {}, limit=1000)
+    created = 0
+    for p in profiles:
+        try:
+            await db.insert(
+                "notification_events",
+                {
+                    "id": str(uuid.uuid4()),
+                    "user_id": p["id"],
+                    "kind": payload.kind,
+                    "title": payload.title,
+                    "body": payload.body,
+                },
+            )
+            created += 1
+        except Exception:
+            continue
+    return {"delivered": created, "requested": len(profiles)}
 
 
 # ---------------------------------------------------------------- websocket

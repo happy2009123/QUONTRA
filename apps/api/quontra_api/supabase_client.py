@@ -81,6 +81,25 @@ class SupabaseClient:
         data = resp.json()
         return data if isinstance(data, list) else []
 
+    async def count(
+        self, table: str, params: dict[str, str] | None = None
+    ) -> int:
+        """Exact row count via PostgREST content-range (HEAD + count=exact)."""
+        if not self.configured:
+            return 0
+        resp = await self._client.head(
+            f"{self.url}/rest/v1/{table}",
+            params=params or {},
+            headers={**self._headers(), "Prefer": "count=exact"},
+        )
+        if resp.status_code >= 400:
+            raise RuntimeError(f"supabase count {table}: {resp.text[:300]}")
+        content_range = resp.headers.get("content-range", "")
+        try:
+            return int(content_range.rsplit("/", 1)[1])
+        except (IndexError, ValueError):
+            return 0
+
     async def update(self, table: str, params: dict[str, str], patch: dict[str, Any]) -> Any:
         if not self.configured:
             return None

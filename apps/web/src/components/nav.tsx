@@ -8,6 +8,7 @@ import {
   LayoutDashboard,
   Radio,
   Settings2,
+  ShieldCheck,
   Wallet,
   type LucideIcon,
 } from "lucide-react";
@@ -32,7 +33,10 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
   },
   {
     label: "Account",
-    items: [{ href: "/settings", label: "Settings", icon: Settings2 }],
+    items: [
+      { href: "/settings", label: "Settings", icon: Settings2 },
+      { href: "/admin", label: "Admin", icon: ShieldCheck },
+    ],
   },
 ];
 

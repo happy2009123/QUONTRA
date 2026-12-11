@@ -171,6 +171,17 @@ export interface InstrumentsResponse {
 export const fetchInstruments = (market: Market) =>
   request<InstrumentsResponse>(`/api/markets/${market}/instruments`, { auth: false });
 
+/** in-memory instrument catalog cache (10 min) — for pickers/palettes */
+const instrumentsCache = new Map<string, { at: number; data: InstrumentsResponse }>();
+export const fetchInstrumentsCached = (market: Market): Promise<InstrumentsResponse> => {
+  const hit = instrumentsCache.get(market);
+  if (hit && Date.now() - hit.at < 600_000) return Promise.resolve(hit.data);
+  return fetchInstruments(market).then((data) => {
+    instrumentsCache.set(market, { at: Date.now(), data });
+    return data;
+  });
+};
+
 export interface CandlesResponse {
   market: string;
   symbol: string;
@@ -562,3 +573,24 @@ export const wsUrl = () => {
       : "ws://localhost:8000";
   return base + "/ws/market";
 };
+
+// --------------------------------------------------------------- screener
+export interface ScreenerRow {
+  symbol: string;
+  display: string;
+  last: number;
+  open: number;
+  high: number;
+  low: number;
+  change_pct: number | null;
+  volume: number;
+  time: number;
+}
+
+export const fetchScreener = (market: Market, limit = 40) =>
+  request<{
+    market: string;
+    count: number;
+    cached: boolean;
+    rows: ScreenerRow[];
+  }>(`/api/screener?market=${market}&limit=${limit}`, { timeoutMs: 60_000 });

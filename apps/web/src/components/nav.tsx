@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import {
   CandlestickChart,
   FlaskConical,
+  Gauge,
   LayoutDashboard,
   Radio,
   Settings2,
@@ -27,6 +28,7 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
   {
     label: "Research",
     items: [
+      { href: "/screener", label: "Screener", icon: Gauge },
       { href: "/backtest", label: "Backtest", icon: FlaskConical },
       { href: "/paper", label: "Paper", icon: Wallet },
     ],

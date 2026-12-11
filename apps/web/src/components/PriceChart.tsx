@@ -25,7 +25,7 @@ import { fmtTime } from "@/lib/format";
 
 const TIMEFRAMES: Timeframe[] = ["1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "1D", "1W"];
 
-function timeframeSeconds(tf: Timeframe): number {
+export function timeframeSeconds(tf: Timeframe): number {
   return (
     { "1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "2h": 7200, "4h": 14400, "1D": 86400, "1W": 604800 } as Record<Timeframe, number>
   )[tf];
@@ -102,6 +102,12 @@ interface Props {
   showVolume?: boolean;
   /** expose chart/series for parent drawing + screenshots */
   registerApi?: (h: ApiHandle | null) => void;
+  /** bar replay: only render candles with time <= cursor (unix seconds); null = live */
+  replayTo?: number | null;
+  /** normalized compare overlay (second symbol rebased to 100 at first bar) */
+  compare?: { market: Market; symbol: string } | null;
+  /** full loaded candle range (unix seconds) — parents use it to seed replay */
+  onCandlesLoaded?: (firstTime: number, lastTime: number) => void;
 }
 
 export interface ChartStatus {
@@ -128,6 +134,9 @@ function PriceChart({
   showGrid = true,
   showVolume = true,
   registerApi,
+  replayTo = null,
+  compare = null,
+  onCandlesLoaded,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -146,6 +155,24 @@ function PriceChart({
   const historyGenRef = useRef(0);
   const rebuildIndRef = useRef(false);
   const [historyLoading, setHistoryLoading] = useState(false);
+  // bump on every dataset apply (initial load, replay slice, history prepend)
+  // so indicator overlays rebuild even when the bar count happens to be equal
+  const [dataGen, setDataGen] = useState(0);
+  // bump only on fresh REST loads — triggers compare-overlay realignment
+  const [fullGen, setFullGen] = useState(0);
+  const [compareInfo, setCompareInfo] = useState<{ symbol: string; pct: number } | null>(null);
+  const replayToRef = useRef<number | null>(replayTo);
+  const prevCursorRef = useRef<number | null>(replayTo);
+  const compareSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const comparePtsRef = useRef<{ time: UTCTimestamp; value: number }[]>([]);
+  const compareGenRef = useRef(0);
+  const onCandlesLoadedRef = useRef(onCandlesLoaded);
+  useEffect(() => {
+    onCandlesLoadedRef.current = onCandlesLoaded;
+  }, [onCandlesLoaded]);
+  useEffect(() => {
+    replayToRef.current = replayTo;
+  }, [replayTo]);
   useEffect(() => {
     onLastCandleRef.current = onLastCandle;
   }, [onLastCandle]);
@@ -242,7 +269,6 @@ function PriceChart({
 
   // ------------------------------------------------- indicator overlays
   // runs when indicators change OR after candles load/reload/history prepend
-  const candlesGen = status.candleCount;
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
@@ -330,7 +356,163 @@ function PriceChart({
         ]);
       }
     }
-  }, [indicators, candlesGen]);
+  }, [indicators, dataGen]);
+
+  // --------------------------------------- compare overlay (rebased to 100)
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const gen = ++compareGenRef.current;
+    let cancelled = false;
+    if (compareSeriesRef.current) {
+      try {
+        chart.removeSeries(compareSeriesRef.current);
+      } catch {
+        /* already gone */
+      }
+      compareSeriesRef.current = null;
+    }
+    comparePtsRef.current = [];
+    setCompareInfo(null);
+    if (!compare) return;
+    void (async () => {
+      try {
+        const data = await fetchCandles(
+          compare.market,
+          compare.symbol,
+          timeframe,
+          limit ?? 800
+        );
+        if (cancelled || gen !== compareGenRef.current) return;
+        const cmp = data.candles;
+        const primary = candlesRef.current;
+        if (!cmp.length || !primary.length) return;
+        const base = cmp[0].close;
+        if (!(base > 0)) return;
+        // align each primary bar to the newest compare bar at or before it
+        const pts: { time: UTCTimestamp; value: number }[] = [];
+        let j = 0;
+        for (const pc of primary) {
+          while (j + 1 < cmp.length && cmp[j + 1].time <= pc.time) j++;
+          if (cmp[j].time > pc.time) continue;
+          pts.push({
+            time: pc.time as UTCTimestamp,
+            value: (cmp[j].close / base) * 100,
+          });
+        }
+        if (!pts.length || cancelled || gen !== compareGenRef.current) return;
+        const s = chart.addSeries(LineSeries, {
+          priceScaleId: "cmp",
+          color: "#2196f3",
+          lineWidth: 2,
+          priceLineVisible: false,
+          lastValueVisible: false,
+          crosshairMarkerVisible: false,
+        });
+        try {
+          chart.priceScale("cmp").applyOptions({
+            scaleMargins: { top: 0.08, bottom: 0.08 },
+          });
+        } catch {
+          /* overlay scale auto-created */
+        }
+        comparePtsRef.current = pts;
+        const cursor = replayToRef.current;
+        s.setData(
+          cursor != null ? pts.filter((p) => (p.time as number) <= cursor) : pts
+        );
+        compareSeriesRef.current = s;
+        setCompareInfo({
+          symbol: compare.symbol,
+          pct: pts[pts.length - 1].value - 100,
+        });
+      } catch {
+        /* compare fetch failed — overlay dropped silently */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [compare, timeframe, limit, fullGen]);
+
+  // -------------------------------------------- apply dataset (shared path)
+  // mode: "fit" = new dataset, fit content · "follow" = replay step, pin right
+  // edge to the cursor bar · "restore" = exit replay, refit to full range
+  const applyCandles = useCallback(
+    (all: CandlesResponse["candles"], mode: "fit" | "follow" | "restore") => {
+      const cs = candleSeriesRef.current;
+      const vs = volumeSeriesRef.current;
+      if (!cs || !vs) return;
+      const cursor = replayToRef.current;
+      const shown = cursor != null ? all.filter((c) => c.time <= cursor) : all;
+      candlesRef.current = all;
+      cs.setData(
+        shown.map((c) => ({
+          time: c.time as UTCTimestamp,
+          open: c.open,
+          high: c.high,
+          low: c.low,
+          close: c.close,
+        }))
+      );
+      vs.setData(
+        shown.map((c) => ({
+          time: c.time as UTCTimestamp,
+          value: c.volume,
+          color:
+            c.close >= c.open
+              ? "rgba(22,199,132,0.35)"
+              : "rgba(234,57,67,0.35)",
+        }))
+      );
+      const chart = chartRef.current;
+      if (chart) {
+        if (mode === "fit" || mode === "restore") {
+          chart.timeScale().fitContent();
+        } else if (mode === "follow" && shown.length > 0) {
+          try {
+            chart.timeScale().setVisibleLogicalRange({
+              from: Math.max(0, shown.length - 100),
+              to: shown.length + 2,
+            });
+          } catch {
+            /* range not ready yet */
+          }
+        }
+      }
+      const last = shown[shown.length - 1];
+      publishLast(last ?? null);
+      rebuildIndRef.current = true;
+      setDataGen((g) => g + 1);
+      updateStatus({ candleCount: shown.length });
+    },
+    [publishLast, updateStatus]
+  );
+
+  // ------------------------------------------ replay cursor → re-slice data
+  const syncCompareSlice = useCallback(() => {
+    const s = compareSeriesRef.current;
+    if (!s) return;
+    const pts = comparePtsRef.current;
+    const cursor = replayToRef.current;
+    s.setData(
+      cursor != null ? pts.filter((p) => (p.time as number) <= cursor) : pts
+    );
+  }, []);
+
+  useEffect(() => {
+    const prev = prevCursorRef.current;
+    prevCursorRef.current = replayTo;
+    const full = candlesRef.current;
+    if (full.length === 0) return;
+    if (replayTo == null && prev != null) {
+      applyCandles(full, "restore");
+      syncCompareSlice();
+    } else if (replayTo != null) {
+      applyCandles(full, "follow");
+      syncCompareSlice();
+    }
+  }, [replayTo, applyCandles, syncCompareSlice]);
 
   // ------------------------------------------------- load candles (REST)
   const loadCandles = useCallback(async () => {
@@ -348,35 +530,18 @@ function PriceChart({
         limit ?? 800
       );
       if (gen !== historyGenRef.current) return; // superseded (tf/symbol changed)
-      const cs = candleSeriesRef.current;
-      const vs = volumeSeriesRef.current;
-      if (!cs || !vs) return;
-      const candleData = data.candles.map((c) => ({
-        time: c.time as UTCTimestamp,
-        open: c.open,
-        high: c.high,
-        low: c.low,
-        close: c.close,
-      }));
-      const volData = data.candles.map((c) => ({
-        time: c.time as UTCTimestamp,
-        value: c.volume,
-        color: c.close >= c.open ? "rgba(22,199,132,0.35)" : "rgba(234,57,67,0.35)",
-      }));
-      cs.setData(candleData);
-      vs.setData(volData);
-      candlesRef.current = data.candles;
-      chartRef.current?.timeScale().fitContent();
-      const last = data.candles[data.candles.length - 1];
-      publishLast(last ?? null);
-      rebuildIndRef.current = true;
+      if (!candleSeriesRef.current || !volumeSeriesRef.current) return;
+      applyCandles(data.candles, replayToRef.current != null ? "follow" : "fit");
+      setFullGen((g) => g + 1);
+      const first = data.candles[0];
+      const newest = data.candles[data.candles.length - 1];
+      if (first && newest) onCandlesLoadedRef.current?.(first.time, newest.time);
       updateStatus({
         loading: false,
         source: data.source,
         // freshness = when WE received the data, not the candle's open time
         lastUpdateMs: Date.now(),
         stale: false,
-        candleCount: data.candles.length,
       });
     } catch (e) {
       if (gen !== historyGenRef.current) return;
@@ -386,7 +551,7 @@ function PriceChart({
         stale: true,
       });
     }
-  }, [market, symbol, timeframe, limit, updateStatus, publishLast]);
+  }, [market, symbol, timeframe, limit, updateStatus, publishLast, applyCandles]);
 
   useEffect(() => {
     loadCandles();
@@ -394,6 +559,7 @@ function PriceChart({
 
   // --------------------------- lazy history: prepend older bars on scroll-left
   const loadOlderHistory = useCallback(async () => {
+    if (replayToRef.current != null) return; // replay shows a fixed slice
     if (historyLoadingRef.current || !hasMoreHistoryRef.current) return;
     const existing = candlesRef.current;
     if (existing.length === 0) return;
@@ -452,6 +618,7 @@ function PriceChart({
         });
       }
       rebuildIndRef.current = true;
+      setDataGen((g) => g + 1);
       updateStatus({ candleCount: merged.length });
     } catch {
       /* transient fetch failure — next scroll retries */
@@ -521,6 +688,7 @@ function PriceChart({
         try {
           const msg = JSON.parse(ev.data);
           if (msg.type === "quote" && msg.data?.symbol === symbol) {
+            if (replayToRef.current != null) return; // frozen historical view
             const q = msg.data;
             const cs = candleSeriesRef.current;
             const vs = volumeSeriesRef.current;
@@ -568,7 +736,7 @@ function PriceChart({
             }
             updateStatus({ lastUpdateMs: Date.now(), stale: false });
           } else if (msg.type === "heartbeat") {
-            if (msg.stale) updateStatus({ stale: true });
+            if (msg.stale && replayToRef.current == null) updateStatus({ stale: true });
           }
         } catch {
           /* malformed frame ignored */
@@ -598,6 +766,7 @@ function PriceChart({
     // client-side staleness watchdog (never signals from stale data silently)
     staleTimer = setInterval(() => {
       setStatus((prev) => {
+        if (replayToRef.current != null) return prev; // replay is intentionally historical
         if (prev.lastUpdateMs && Date.now() - prev.lastUpdateMs > 60_000) {
           return { ...prev, stale: true };
         }
@@ -732,6 +901,17 @@ function PriceChart({
         <span className="rounded border border-border px-1.5 py-0.5 text-[10px] uppercase text-muted">
           {market}
         </span>
+        {replayTo != null && (
+          <span className="rounded border border-gold/50 bg-gold/10 px-1.5 py-0.5 text-[10px] font-semibold text-gold">
+            REPLAY
+          </span>
+        )}
+        {compareInfo && (
+          <span className="rounded border border-[#2196f3]/50 bg-[#2196f3]/10 px-1.5 py-0.5 font-mono text-[10px] text-[#2196f3]">
+            vs {compareInfo.symbol} {compareInfo.pct >= 0 ? "+" : ""}
+            {compareInfo.pct.toFixed(2)}%
+          </span>
+        )}
 
         <div className="flex flex-wrap gap-1">
           {TIMEFRAMES.map((tf) => (
@@ -758,7 +938,7 @@ function PriceChart({
           ) : (
             <span className="text-bear">WS OFF</span>
           )}
-          {status.stale && (
+          {status.stale && replayTo == null && (
             <span className="rounded border border-bear/50 bg-bear/10 px-1.5 py-0.5 text-bear">
               STALE DATA
             </span>
@@ -788,7 +968,7 @@ function PriceChart({
           {status.error} — no signal can be generated from invalid data.
         </div>
       )}
-      {status.stale && !status.error && (
+      {status.stale && !status.error && replayTo == null && (
         <div className="border-b border-gold/40 bg-gold/10 px-3 py-2 text-xs text-gold">
           Data is stale (last update {age ? Math.round(age / 1000) : "?"}s ago). Signals
           are suppressed until fresh data arrives.

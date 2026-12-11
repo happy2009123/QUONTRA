@@ -1348,6 +1348,84 @@ async def get_achievements(user: AuthUser = Depends(get_current_user)) -> dict[s
     }
 
 
+# ----------------------------------------------------------------- screener
+_screener_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+_SCREENER_TTL_S = 60
+
+
+@app.get("/api/screener")
+async def screener(
+    market: str = Query(..., description="crypto | india | forex"),
+    limit: int = Query(default=40, ge=1, le=60),
+    request: Request = None,
+) -> dict[str, Any]:
+    """Daily-OHLC screen for a market: last price, day change, range, volume.
+
+    One daily candle per instrument (end_time=now → freshness checks skipped),
+    fetched with bounded concurrency and cached for 60s.
+    """
+    check_rate(request)
+    try:
+        m = Market(market)
+    except ValueError:
+        raise HTTPException(
+            status_code=400, detail="market must be crypto, india or forex"
+        )
+    cache_key = f"{m.value}:{limit}"
+    cached = _screener_cache.get(cache_key)
+    if cached and time.time() - cached[0] < _SCREENER_TTL_S:
+        return {
+            "market": m.value,
+            "count": len(cached[1]),
+            "cached": True,
+            "rows": cached[1],
+        }
+    try:
+        instruments = await md_service.instruments(m)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"instruments unavailable: {exc}")
+
+    sem = asyncio.Semaphore(8)
+    now = int(time.time())
+
+    async def one(inst: Any) -> dict[str, Any] | None:
+        async with sem:
+            try:
+                cs = await md_service.candles(
+                    m, inst.symbol, "1D", limit=2, end_time=now
+                )
+            except Exception:
+                return None  # provider hiccup — row simply omitted
+        if not cs:
+            return None
+        last = cs[-1]
+        prev_close = cs[-2].close if len(cs) > 1 else None
+        change = (
+            (last.close - prev_close) / prev_close * 100.0 if prev_close else None
+        )
+        return {
+            "symbol": inst.symbol,
+            "display": inst.display,
+            "last": last.close,
+            "open": last.open,
+            "high": last.high,
+            "low": last.low,
+            "change_pct": change,
+            "volume": last.volume,
+            "time": last.time,
+        }
+
+    results = await asyncio.gather(*(one(i) for i in instruments[:limit]))
+    rows = [r for r in results if r is not None]
+    _screener_cache[cache_key] = (time.time(), rows)
+    if len(_screener_cache) > 12:
+        for key in sorted(_screener_cache, key=lambda k: _screener_cache[k][0])[
+            : len(_screener_cache) - 12
+        ]:
+            _screener_cache.pop(key, None)
+    return {"market": m.value, "count": len(rows), "cached": False, "rows": rows}
+
+
 # ------------------------------------------------------------------- admin
 def _admin_allowlist() -> set[str]:
     return {e.strip().lower() for e in settings.admin_emails.split(",") if e.strip()}

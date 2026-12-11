@@ -169,6 +169,12 @@ function PriceChart({
   const onCandlesLoadedRef = useRef(onCandlesLoaded);
   useEffect(() => {
     onCandlesLoadedRef.current = onCandlesLoaded;
+    // a newly attached callback (pane just became active) needs the current
+    // range — without this, replay on a switched pane uses the old pane's range
+    const cs = candlesRef.current;
+    if (onCandlesLoaded && cs.length > 0) {
+      onCandlesLoaded(cs[0].time, cs[cs.length - 1].time);
+    }
   }, [onCandlesLoaded]);
   useEffect(() => {
     replayToRef.current = replayTo;
@@ -273,6 +279,7 @@ function PriceChart({
     const chart = chartRef.current;
     if (!chart) return;
     const wanted = new Set(indicators);
+    if (wanted.size === 0 && indSeriesRef.current.size === 0) return;
     // full rebuild when candle data changes; selective when only keys change
     const rebuild = rebuildIndRef.current;
     rebuildIndRef.current = false;
@@ -662,7 +669,7 @@ function PriceChart({
 
   useEffect(() => {
     volumeSeriesRef.current?.applyOptions({ visible: showVolume });
-  }, [showVolume, status.candleCount]);
+  }, [showVolume]);
 
   // --------------------------------------- live updates via WebSocket
   useEffect(() => {

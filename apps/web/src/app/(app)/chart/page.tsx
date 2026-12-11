@@ -248,15 +248,18 @@ function ChartInner() {
     setStrategyKey(key);
   };
 
-  const onSelectTimeframe = (tf: Timeframe) => {
-    if (tf !== timeframe) {
-      stopCurrentMonitor();
-      setAnalysis(null);
-      setError(null);
-      exitReplay();
-    }
-    setTimeframe(tf);
-  };
+  const onSelectTimeframe = useCallback(
+    (tf: Timeframe) => {
+      if (tf !== timeframe) {
+        stopCurrentMonitor();
+        setAnalysis(null);
+        setError(null);
+        exitReplay();
+      }
+      setTimeframe(tf);
+    },
+    [timeframe, stopCurrentMonitor, exitReplay]
+  );
 
   // ---------------------------------------------------------------- replay
   const startReplay = () => {
@@ -286,7 +289,7 @@ function ChartInner() {
   };
 
   useEffect(() => {
-    if (!replay.playing || !replay.active || replay.cursor == null) return;
+    if (!replay.playing || !replay.active) return;
     const sec = timeframeSeconds(timeframe);
     const interval = Math.max(40, Math.round(1000 / replay.speed));
     const id = window.setInterval(() => {
@@ -307,51 +310,70 @@ function ChartInner() {
   // -------------------------------------------------------------- layout
   const changeLayout = (n: 1 | 2 | 4) => {
     setLayout(n);
-    if (n > slots.length) {
-      const fillMarket = market;
-      void fetchInstrumentsCached(fillMarket)
-        .then((r) => {
-          setSlots((prev) => {
-            const next = [...prev];
-            while (next.length < n) {
-              const pick =
-                r.instruments.find((i) => !next.some((s2) => s2.symbol === i.symbol))
-                  ?.symbol ??
-                r.instruments[0]?.symbol ??
-                "";
-              next.push({ market: fillMarket, symbol: pick });
+    if (n <= slots.length) return;
+    const fillMarket = market;
+    // placeholder cells immediately → correct grid shape this frame
+    setSlots((prev) => {
+      const next = [...prev];
+      while (next.length < n) next.push({ market: fillMarket, symbol: "" });
+      return next;
+    });
+    void fetchInstrumentsCached(fillMarket)
+      .then((r) => {
+        setSlots((prev) => {
+          const next = [...prev];
+          const used = new Set(next.map((s) => s.symbol));
+          for (let k = 0; k < next.length; k++) {
+            if (next[k].symbol) continue;
+            const pick =
+              r.instruments.find((i) => !used.has(i.symbol))?.symbol ??
+              r.instruments[0]?.symbol ??
+              "";
+            if (pick) {
+              next[k] = { ...next[k], symbol: pick };
+              used.add(pick);
             }
-            return next;
-          });
-        })
-        .catch(() => {
-          setSlots((prev) => {
-            const next = [...prev];
-            while (next.length < n) next.push({ market: fillMarket, symbol: "" });
-            return next;
-          });
+          }
+          return next;
         });
-    }
+      })
+      .catch(() => {
+        /* placeholders stay — user picks from the watchlist */
+      });
   };
 
   // ------------------------------------------- multi-chart sync (scroll+xhair)
-  const handlesRef = useRef<(ApiHandle | null)[]>([]);
-  const [apiVersion, setApiVersion] = useState(0);
+  // handles live in state (not a ref) so register callbacks can be created
+  // during render without tripping react-hooks/refs
+  const [handles, setHandles] = useState<(ApiHandle | null)[]>([]);
   const syncingRef = useRef(false);
+
+  // stable per-pane register callbacks so memo(PriceChart) actually hits —
+  // an inline arrow would change identity every render and re-render all panes
+  const regFns = useMemo(() => {
+    const make = (k: number) => (h: ApiHandle | null) => {
+      setHandles((prev) => {
+        const next = [...prev];
+        next[k] = h;
+        return next;
+      });
+    };
+    return [make(0), make(1), make(2), make(3)];
+  }, []);
 
   useEffect(() => {
     if (layout < 2) return;
-    const handles = handlesRef.current
+    const hs = handles
       .slice(0, layout)
       .filter((h): h is ApiHandle => Boolean(h));
-    if (handles.length < 2) return;
+    if (hs.length < 2) return;
     const offs: (() => void)[] = [];
-    for (const h of handles) {
+    for (const h of hs) {
       const onRange = (lr: LogicalRange | null) => {
         if (!lr || syncingRef.current) return;
         syncingRef.current = true;
         try {
-          for (const o of handles) {
+          for (const o of hs) {
             if (o === h) continue;
             try {
               o.chart.timeScale().setVisibleLogicalRange(lr);
@@ -377,7 +399,7 @@ function ChartInner() {
         const t = param.time;
         syncingRef.current = true;
         try {
-          for (const o of handles) {
+          for (const o of hs) {
             if (o === h) continue;
             try {
               if (t == null) {
@@ -409,7 +431,7 @@ function ChartInner() {
       });
     }
     return () => offs.forEach((f) => f());
-  }, [layout, apiVersion]);
+  }, [layout, handles]);
 
   // ------------------------------------------------------------- hotkeys
   const keyCtxRef = useRef({
@@ -629,13 +651,10 @@ function ChartInner() {
                   analysis={i === activeIdx ? analysis : null}
                   onStatusChange={i === activeIdx ? setChartStatus : undefined}
                   hideHeader={layout > 1}
-                  replayTo={replay.active && i === activeIdx ? replay.cursor : null}
+                  replayTo={replay.active ? replay.cursor : null}
                   compare={i === activeIdx ? compareTarget : null}
                   onCandlesLoaded={i === activeIdx ? handleCandlesLoaded : undefined}
-                  registerApi={(h) => {
-                    handlesRef.current[i] = h;
-                    setApiVersion((v) => v + 1);
-                  }}
+                  registerApi={regFns[i]}
                 />
               ) : (
                 <div className="flex h-full items-center justify-center rounded-lg border border-dashed border-border bg-panel px-4 text-center text-sm text-muted">

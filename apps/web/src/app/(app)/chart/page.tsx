@@ -7,6 +7,7 @@ import PriceChart, {
   type ApiHandle,
   type ChartStatus,
   type ChartType,
+  type Drawing,
   type ScaleMode,
 } from "@/components/PriceChart";
 import StrategyPanel from "@/components/StrategyPanel";
@@ -30,6 +31,42 @@ import type { MouseEventParams, Time } from "lightweight-charts";
 type Slot = { market: Market; symbol: string };
 
 const NO_INDICATORS: IndicatorInst[] = [];
+const EMPTY_DRAWINGS: Drawing[] = [];
+
+type WorkspaceSettings = {
+  autoscale?: boolean;
+  watermark?: boolean;
+  countdown?: boolean;
+  grid?: boolean;
+  volume?: boolean;
+  magnet?: boolean;
+};
+type WorkspaceDoc = {
+  v: number;
+  chartType?: ChartType;
+  scaleMode?: ScaleMode;
+  settings?: WorkspaceSettings;
+  indicators?: IndicatorInst[][];
+  drawings?: Drawing[][];
+  layout?: 1 | 2 | 4;
+};
+
+/** tolerate drafts written by older builds (legacy "draw" tool / missing points) */
+const sanitizeDrawings = (list: Drawing[][]): Drawing[][] =>
+  list.map((pane) =>
+    Array.isArray(pane)
+      ? pane
+          .filter(
+            (d): d is Drawing =>
+              Boolean(d) && typeof d.type === "string" && Array.isArray(d.points),
+          )
+          .map((d) =>
+            d.type === ("draw" as Drawing["type"])
+              ? { ...d, type: "brush" as const }
+              : d,
+          )
+      : [],
+  );
 
 type ReplayState = {
   active: boolean;
@@ -81,6 +118,8 @@ function ChartInner() {
   const [showGrid, setShowGrid] = useState(true);
   const [showVolume, setShowVolume] = useState(true);
   const [gearOpen, setGearOpen] = useState(false);
+  const [magnet, setMagnet] = useState(false);
+  const [drawingsByPane, setDrawingsByPane] = useState<Drawing[][]>([]);
 
   const activeIdx = Math.min(activeSlot, layout - 1, slots.length - 1);
   const market = slots[activeIdx].market;
@@ -135,6 +174,98 @@ function ChartInner() {
       alive = false;
     };
   }, [market]);
+
+  // ------------------------------------------ workspace persistence (localStorage)
+  const wsKey = `quontra_chart_v1:${market}:${symbol}:${timeframe}`;
+
+  // restore this workspace (declared before the save effect so a fresh
+  // mount loads first, then the debounced save persists the loaded state)
+  useEffect(() => {
+    let doc: WorkspaceDoc | null = null;
+    try {
+      const raw = localStorage.getItem(wsKey);
+      if (raw) doc = JSON.parse(raw) as WorkspaceDoc;
+    } catch {
+      doc = null;
+    }
+    if (doc && doc.v === 1) {
+      if (doc.chartType) setChartType(doc.chartType);
+      if (doc.scaleMode) setScaleMode(doc.scaleMode);
+      if (doc.settings) {
+        setAutoscale(doc.settings.autoscale ?? true);
+        setShowWatermark(doc.settings.watermark ?? true);
+        setShowCountdown(doc.settings.countdown ?? true);
+        setShowGrid(doc.settings.grid ?? true);
+        setShowVolume(doc.settings.volume ?? true);
+        setMagnet(doc.settings.magnet ?? false);
+      }
+      if (Array.isArray(doc.indicators)) setIndByPane(doc.indicators);
+      setDrawingsByPane(
+        Array.isArray(doc.drawings) ? sanitizeDrawings(doc.drawings) : [],
+      );
+      if (doc.layout === 1 || doc.layout === 2 || doc.layout === 4) {
+        setLayout(doc.layout);
+      }
+    } else {
+      setDrawingsByPane([]);
+    }
+  }, [wsKey]);
+
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      try {
+        const doc: WorkspaceDoc = {
+          v: 1,
+          chartType,
+          scaleMode,
+          settings: {
+            autoscale,
+            watermark: showWatermark,
+            countdown: showCountdown,
+            grid: showGrid,
+            volume: showVolume,
+            magnet,
+          },
+          indicators: indByPane,
+          drawings: drawingsByPane,
+          layout,
+        };
+        localStorage.setItem(wsKey, JSON.stringify(doc));
+      } catch {
+        /* storage full or blocked — drawings stay session-local */
+      }
+    }, 400);
+    return () => window.clearTimeout(t);
+  }, [
+    wsKey,
+    chartType,
+    scaleMode,
+    autoscale,
+    showWatermark,
+    showCountdown,
+    showGrid,
+    showVolume,
+    magnet,
+    indByPane,
+    drawingsByPane,
+    layout,
+  ]);
+
+  const handleDrawings = useCallback((i: number, d: Drawing[]) => {
+    setDrawingsByPane((prev) => {
+      const next = [...prev];
+      while (next.length <= i) next.push(EMPTY_DRAWINGS);
+      if (next[i] === d) return prev;
+      next[i] = d;
+      return next;
+    });
+  }, []);
+  // fixed identities so PriceChart's adopt-effect never loops
+  const drawCallbacks = useMemo(
+    () =>
+      [0, 1, 2, 3].map((i) => (d: Drawing[]) => handleDrawings(i, d)),
+    [handleDrawings],
+  );
 
   const compareTarget = useMemo(
     () => (compareSymbol ? { market, symbol: compareSymbol } : null),
@@ -728,6 +859,10 @@ function ChartInner() {
                   onCandlesLoaded={i === activeIdx ? handleCandlesLoaded : undefined}
                   registerApi={regFns[i]}
                   indicators={indByPane[i] ?? NO_INDICATORS}
+                  initialDrawings={drawingsByPane[i] ?? EMPTY_DRAWINGS}
+                  onDrawingsChange={drawCallbacks[i]}
+                  magnet={magnet}
+                  onMagnetChange={setMagnet}
                   chartType={chartType}
                   scaleMode={scaleMode}
                   autoscale={autoscale}

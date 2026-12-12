@@ -29,15 +29,36 @@ import {
   type ITextWatermarkPluginApi,
 } from "lightweight-charts";
 import {
+  AlignJustify,
+  ArrowDown,
+  ArrowUp,
+  Brush,
+  CalendarRange,
+  Circle,
   Crosshair,
+  Eye,
+  EyeOff,
+  Highlighter,
+  Layers,
+  List,
+  ListOrdered,
+  Magnet,
+  Minus,
   MousePointer2,
-  PenLine,
+  MoreVertical,
+  MoveRight,
+  Redo2,
   Ruler,
+  Square,
   Spline,
   StickyNote,
+  Tag,
+  Trash2,
   TrendingUp,
+  Triangle,
   Type,
   Undo2,
+  X,
   type LucideIcon,
 } from "lucide-react";
 import { fetchCandles, wsUrl, type AnalyzeResponse, type CandlesResponse } from "@/lib/api";
@@ -244,28 +265,111 @@ interface Props {
   autoscale?: boolean;
   showWatermark?: boolean;
   showCountdown?: boolean;
+  /** controlled drawings (parents persist per workspace); omitted = fully local */
+  initialDrawings?: Drawing[];
+  onDrawingsChange?: (d: Drawing[]) => void;
+  /** magnet mode (snap to candle OHLC) — controlled when provided */
+  magnet?: boolean;
+  onMagnetChange?: (v: boolean) => void;
 }
 
-type Tool = "cursor" | "crosshair" | "trend" | "draw" | "text" | "measure" | "path" | "note";
+export type Tool =
+  | "cursor"
+  | "crosshair"
+  | "trend"
+  | "ray"
+  | "hline"
+  | "vline"
+  | "infoline"
+  | "channel"
+  | "arrowup"
+  | "arrowdown"
+  | "fib"
+  | "fibext"
+  | "rect"
+  | "triangle"
+  | "ellipse"
+  | "brush"
+  | "highlight"
+  | "path"
+  | "text"
+  | "label"
+  | "note"
+  | "daterange"
+  | "measure";
 
-interface DrawPt {
+export interface DrawPt {
   time: number;
   price: number;
 }
 
-type Drawing =
-  | { id: number; type: "trend" | "measure" | "path" | "draw"; points: DrawPt[] }
-  | { id: number; type: "text" | "note"; at: DrawPt; text: string };
+export interface Drawing {
+  id: number;
+  type: Exclude<Tool, "cursor" | "crosshair">;
+  points: DrawPt[];
+  text?: string;
+  color?: string;
+  hidden?: boolean;
+}
 
-const DRAW_TOOLS: { key: Tool; icon: LucideIcon; label: string }[] = [
-  { key: "cursor", icon: MousePointer2, label: "Cursor" },
-  { key: "crosshair", icon: Crosshair, label: "Crosshair" },
-  { key: "trend", icon: TrendingUp, label: "Trend line" },
-  { key: "draw", icon: PenLine, label: "Draw" },
-  { key: "text", icon: Type, label: "Text" },
-  { key: "measure", icon: Ruler, label: "Measure" },
-  { key: "path", icon: Spline, label: "Path" },
-  { key: "note", icon: StickyNote, label: "Note" },
+interface ToolMeta {
+  label: string;
+  icon: LucideIcon;
+  /** clicks needed to finish, freehand drag, or multi-point path */
+  clicks: number | "freehand" | "path";
+  group: string;
+}
+
+const TOOL_META: Record<Tool, ToolMeta> = {
+  cursor: { label: "Select / edit", icon: MousePointer2, clicks: 0, group: "Select" },
+  crosshair: { label: "Crosshair", icon: Crosshair, clicks: 0, group: "Select" },
+  trend: { label: "Trend line", icon: TrendingUp, clicks: 2, group: "Lines" },
+  ray: { label: "Ray", icon: MoveRight, clicks: 2, group: "Lines" },
+  hline: { label: "Horizontal line", icon: Minus, clicks: 1, group: "Lines" },
+  vline: { label: "Vertical line", icon: MoreVertical, clicks: 1, group: "Lines" },
+  infoline: { label: "Info line", icon: X, clicks: 2, group: "Lines" },
+  channel: { label: "Trend channel", icon: AlignJustify, clicks: 2, group: "Lines" },
+  arrowup: { label: "Arrow up", icon: ArrowUp, clicks: 2, group: "Arrows" },
+  arrowdown: { label: "Arrow down", icon: ArrowDown, clicks: 2, group: "Arrows" },
+  fib: { label: "Fib retracement", icon: ListOrdered, clicks: 2, group: "Fib" },
+  fibext: { label: "Fib extension", icon: List, clicks: 3, group: "Fib" },
+  rect: { label: "Rectangle", icon: Square, clicks: 2, group: "Shapes" },
+  triangle: { label: "Triangle", icon: Triangle, clicks: 3, group: "Shapes" },
+  ellipse: { label: "Ellipse", icon: Circle, clicks: 2, group: "Shapes" },
+  brush: { label: "Brush", icon: Brush, clicks: "freehand", group: "Brushes" },
+  highlight: { label: "Highlighter", icon: Highlighter, clicks: "freehand", group: "Brushes" },
+  path: { label: "Path", icon: Spline, clicks: "path", group: "Brushes" },
+  text: { label: "Text", icon: Type, clicks: 1, group: "Text" },
+  label: { label: "Price label", icon: Tag, clicks: 1, group: "Text" },
+  note: { label: "Note", icon: StickyNote, clicks: 1, group: "Text" },
+  daterange: { label: "Date range", icon: CalendarRange, clicks: 2, group: "Measure" },
+  measure: { label: "Measure", icon: Ruler, clicks: 2, group: "Measure" },
+};
+
+const TOOL_ORDER: Tool[] = [
+  "cursor",
+  "crosshair",
+  "trend",
+  "ray",
+  "hline",
+  "vline",
+  "infoline",
+  "channel",
+  "arrowup",
+  "arrowdown",
+  "fib",
+  "fibext",
+  "rect",
+  "triangle",
+  "ellipse",
+  "brush",
+  "highlight",
+  "path",
+  "text",
+  "label",
+  "note",
+  "measure",
+  "daterange",
 ];
 
 export interface ChartStatus {
@@ -302,6 +406,10 @@ function PriceChart({
   autoscale = true,
   showWatermark = true,
   showCountdown = true,
+  initialDrawings,
+  onDrawingsChange,
+  magnet,
+  onMagnetChange,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -389,10 +497,64 @@ function PriceChart({
   const [pending, setPending] = useState<DrawPt[]>([]);
   const [hoverPt, setHoverPt] = useState<DrawPt | null>(null);
   const [drawTick, setDrawTick] = useState(0);
+  const [selId, setSelId] = useState<number | null>(null);
+  const [treeOpen, setTreeOpen] = useState(false);
+  const [magnetLocal, setMagnetLocal] = useState(false);
+  const [box, setBox] = useState({ w: 0, h: 0 });
   const drawOverlayRef = useRef<HTMLDivElement>(null);
   const nextDrawIdRef = useRef(1);
+  const histRef = useRef<Drawing[][]>([]);
+  const redoRef = useRef<Drawing[][]>([]);
+  const [histLen, setHistLen] = useState(0);
+  const [redoLen, setRedoLen] = useState(0);
+  const drawingsRef = useRef<Drawing[]>([]);
+  const dragRef = useRef<{
+    mode: "move" | "anchor";
+    anchorIdx: number;
+    startPts: DrawPt[];
+    startPointer: DrawPt;
+    pushed: boolean;
+    id: number;
+  } | null>(null);
+  const selIdRef = useRef<number | null>(null);
+  const onDrawingsChangeRef = useRef(onDrawingsChange);
+  const magnetOn = magnet ?? magnetLocal;
+  const setMagnet = (v: boolean) => {
+    if (onMagnetChange) onMagnetChange(v);
+    else setMagnetLocal(v);
+  };
   // chart handle as state (not a ref) so render-time drawing math is lint-clean
   const [api, setApi] = useState<ApiHandle | null>(null);
+
+  const pushHistory = (snapshot: Drawing[]) => {
+    histRef.current.push(snapshot);
+    if (histRef.current.length > 60) histRef.current.shift();
+    redoRef.current = [];
+    setHistLen(histRef.current.length);
+    setRedoLen(0);
+  };
+  const undo = () => {
+    const h = histRef.current;
+    if (h.length === 0) return;
+    redoRef.current.push(drawingsRef.current);
+    const prev = h.pop() as Drawing[];
+    drawingsRef.current = prev;
+    setDrawings(prev);
+    setSelId(null);
+    setHistLen(h.length);
+    setRedoLen(redoRef.current.length);
+  };
+  const redo = () => {
+    const r = redoRef.current;
+    if (r.length === 0) return;
+    histRef.current.push(drawingsRef.current);
+    const next = r.pop() as Drawing[];
+    drawingsRef.current = next;
+    setDrawings(next);
+    setSelId(null);
+    setHistLen(histRef.current.length);
+    setRedoLen(r.length);
+  };
 
   const [status, setStatus] = useState<ChartStatus>({
     loading: true,
@@ -1089,21 +1251,86 @@ function PriceChart({
     setDrawings([]);
     setPending([]);
     setHoverPt(null);
+    setSelId(null);
     setTool("cursor");
+    histRef.current = [];
+    redoRef.current = [];
+    setHistLen(0);
+    setRedoLen(0);
   }, [symbol, timeframe]);
 
-  // Esc cancels an in-progress drawing
+  // controlled drawings: adopt parent state (workspace restore / symbol switch)
   useEffect(() => {
-    if (!showTools || pending.length === 0) return;
+    if (initialDrawings) setDrawings(initialDrawings);
+  }, [initialDrawings]);
+
+  // lift every local drawing change to the parent for persistence
+  useEffect(() => {
+    onDrawingsChangeRef.current = onDrawingsChange;
+  }, [onDrawingsChange]);
+  useEffect(() => {
+    onDrawingsChangeRef.current?.(drawings);
+  }, [drawings]);
+
+  // keep a render-fresh mirror for window-level drag handlers
+  useEffect(() => {
+    drawingsRef.current = drawings;
+  }, [drawings]);
+  useEffect(() => {
+    selIdRef.current = selId;
+  }, [selId]);
+
+  // ------------------------------------------- drawing keyboard: esc/del/undo
+  useEffect(() => {
+    if (!showTools) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      const t = e.target as HTMLElement | null;
+      if (
+        t &&
+        (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)
+      )
+        return;
       if (document.querySelector("[data-palette-overlay]")) return;
-      setPending([]);
-      setHoverPt(null);
+      if (e.key === "Escape") {
+        setPending([]);
+        setHoverPt(null);
+        setSelId(null);
+        return;
+      }
+      if ((e.key === "Delete" || e.key === "Backspace") && selIdRef.current != null) {
+        e.preventDefault();
+        const id = selIdRef.current;
+        pushHistory(drawingsRef.current);
+        setDrawings((d) => d.filter((x) => x.id !== id));
+        setSelId(null);
+        return;
+      }
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === "z" && e.shiftKey) {
+        e.preventDefault();
+        redo();
+      } else if (mod && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        undo();
+      } else if (mod && e.key.toLowerCase() === "y") {
+        e.preventDefault();
+        redo();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [showTools, pending.length]);
+  }, [showTools]);
+
+  // plot-area size (full-width lines, tags, ray extensions)
+  useEffect(() => {
+    if (!showTools) return;
+    const el = drawOverlayRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => setBox({ w: el.clientWidth, h: el.clientHeight }));
+    ro.observe(el);
+    setBox({ w: el.clientWidth, h: el.clientHeight });
+    return () => ro.disconnect();
+  }, [showTools]);
 
   // ------------------------------------------------- grid / volume toggles
   useEffect(() => {
@@ -1385,7 +1612,7 @@ function PriceChart({
     return { x, y };
   };
 
-  const fromPointer = (e: React.MouseEvent): DrawPt | null => {
+  const fromMouseEvent = (e: { clientX: number; clientY: number }): DrawPt | null => {
     const el = drawOverlayRef.current;
     if (!el || !api) return null;
     const rect = el.getBoundingClientRect();
@@ -1395,80 +1622,360 @@ function PriceChart({
     return { time: time as number, price };
   };
 
-  const finishTwo = (points: DrawPt[], type: "trend" | "measure") => {
-    if (points.length < 2) return;
-    setDrawings((d) => [...d, { id: nextDrawIdRef.current++, type, points }]);
-    setPending([]);
+  const fromPointer = (e: React.MouseEvent): DrawPt | null => fromMouseEvent(e);
+
+  /** snap to the nearest candle OHLC when the pointer is within 8px (magnet) */
+  const snapPt = (pt: DrawPt): DrawPt => {
+    const candles = candlesRef.current;
+    if (!candles.length || !api) return pt;
+    const tf = timeframeSeconds(timeframe);
+    let i = Math.round((pt.time - candles[0].time) / tf);
+    i = Math.max(0, Math.min(candles.length - 1, i));
+    let cand: CandlesResponse["candles"][number] | null = null;
+    let bestDt = Infinity;
+    for (let k = Math.max(0, i - 2); k <= Math.min(candles.length - 1, i + 2); k++) {
+      const dt = Math.abs(candles[k].time - pt.time);
+      if (dt < bestDt) {
+        bestDt = dt;
+        cand = candles[k];
+      }
+    }
+    if (!cand || bestDt > tf * 0.6) return pt;
+    const y0 = api.series.priceToCoordinate(pt.price);
+    if (y0 == null) return pt;
+    let bp = pt.price;
+    let bd = 8;
+    for (const c of [cand.open, cand.high, cand.low, cand.close]) {
+      const y = api.series.priceToCoordinate(c);
+      if (y == null) continue;
+      const d = Math.abs(y - y0);
+      if (d < bd) {
+        bd = d;
+        bp = c;
+      }
+    }
+    if (bd >= 8) return pt;
+    return { time: cand.time, price: bp };
   };
 
-  const onOverlayClick = (e: React.MouseEvent) => {
-    const pt = fromPointer(e);
-    if (!pt) return;
-    if (tool === "text" || tool === "note") {
-      const text = window.prompt(tool === "text" ? "Label text" : "Note text");
-      if (text) {
-        setDrawings((d) => [
-          ...d,
-          { id: nextDrawIdRef.current++, type: tool, at: pt, text },
-        ]);
+  const applySnap = (pt: DrawPt): DrawPt => (magnetOn ? snapPt(pt) : pt);
+
+  const commitDrawing = (type: Drawing["type"], points: DrawPt[], text?: string) => {
+    pushHistory(drawingsRef.current);
+    const dr: Drawing = { id: nextDrawIdRef.current++, type, points };
+    if (text != null) dr.text = text;
+    const next = [...drawingsRef.current, dr];
+    drawingsRef.current = next;
+    setDrawings(next);
+    setSelId(dr.id);
+    setPending([]);
+    setHoverPt(null);
+    setTool("cursor");
+  };
+
+  const distToSeg = (
+    px: number,
+    py: number,
+    ax: number,
+    ay: number,
+    bx: number,
+    by: number,
+  ): number => {
+    const dx = bx - ax;
+    const dy = by - ay;
+    const len2 = dx * dx + dy * dy;
+    if (len2 === 0) return Math.hypot(px - ax, py - ay);
+    let t = ((px - ax) * dx + (py - ay) * dy) / len2;
+    t = Math.max(0, Math.min(1, t));
+    return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+  };
+
+  const hitTest = (
+    x: number,
+    y: number,
+  ): { id: number; kind: "anchor" | "body"; idx: number } | null => {
+    if (!api) return null;
+    const list = drawingsRef.current;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const dr = list[i];
+      if (dr.hidden) continue;
+      const xys = dr.points.map(toXY);
+      for (let a = 0; a < xys.length; a++) {
+        const c = xys[a];
+        if (c && Math.hypot(c.x - x, c.y - y) <= 7) {
+          return { id: dr.id, kind: "anchor", idx: a };
+        }
       }
-      setTool("cursor");
+      if (bodyHit(dr, xys, x, y)) return { id: dr.id, kind: "body", idx: -1 };
+    }
+    return null;
+  };
+
+  const bodyHit = (
+    dr: Drawing,
+    xys: ({ x: number; y: number } | null)[],
+    x: number,
+    y: number,
+  ): boolean => {
+    const pts = xys.filter((c): c is { x: number; y: number } => c !== null);
+    if (pts.length < 1) return false;
+    const segsBetween = (a: number, b: number): number => {
+      const p1 = xys[a];
+      const p2 = xys[b];
+      if (!p1 || !p2) return Infinity;
+      return distToSeg(x, y, p1.x, p1.y, p2.x, p2.y);
+    };
+    switch (dr.type) {
+      case "hline":
+        return Math.abs(y - pts[0].y) <= 5;
+      case "vline":
+        return Math.abs(x - pts[0].x) <= 5;
+      case "rect":
+      case "daterange": {
+        for (let i = 0; i < xys.length; i++) {
+          if (segsBetween(i, (i + 1) % xys.length) <= 6) return true;
+        }
+        return false;
+      }
+      case "triangle": {
+        for (let i = 0; i < 3; i++) if (segsBetween(i, (i + 1) % 3) <= 6) return true;
+        return false;
+      }
+      case "ellipse": {
+        if (xys.length < 2 || !xys[0] || !xys[1]) return false;
+        const x0 = Math.min(xys[0].x, xys[1].x);
+        const x1 = Math.max(xys[0].x, xys[1].x);
+        const y0 = Math.min(xys[0].y, xys[1].y);
+        const y1 = Math.max(xys[0].y, xys[1].y);
+        const onEdge =
+          Math.abs(distToSeg(x, y, x0, y0, x1, y0)) <= 6 ||
+          Math.abs(distToSeg(x, y, x1, y0, x1, y1)) <= 6 ||
+          Math.abs(distToSeg(x, y, x1, y1, x0, y1)) <= 6 ||
+          Math.abs(distToSeg(x, y, x0, y1, x0, y0)) <= 6;
+        return onEdge;
+      }
+      case "fib":
+      case "fibext": {
+        if (xys.length < 2 || !xys[0] || !xys[1]) return false;
+        const a = dr.points[0];
+        const b = dr.points[1];
+        const xa = xys[0].x;
+        const xb = xys[1].x;
+        const left = Math.min(xa, xb) - 40;
+        const right = Math.max(xa, xb) + 120;
+        if (x < left - 10 || x > right + 10) return false;
+        const levels =
+          dr.type === "fib" ? [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1] : [0, 0.382, 0.5, 0.618, 1, 1.272, 1.618];
+        for (const k of levels) {
+          const price =
+            dr.type === "fib"
+              ? a.price + (b.price - a.price) * k
+              : (dr.points[2]?.price ?? b.price) + (b.price - a.price) * k;
+          const yLvl = api?.series.priceToCoordinate(price);
+          if (yLvl != null && Math.abs(y - yLvl) <= 5) return true;
+        }
+        return false;
+      }
+      case "text":
+      case "label":
+      case "note": {
+        const p = pts[0];
+        const w = dr.type === "note" ? 140 : dr.type === "label" ? 90 : Math.max(40, (dr.text?.length ?? 4) * 7);
+        const h = dr.type === "note" ? 36 : 18;
+        const top = dr.type === "note" ? p.y - 36 : p.y - 9;
+        return x >= p.x - 4 && x <= p.x + w + 4 && y >= top - 4 && y <= top + h + 4;
+      }
+      default: {
+        for (let i = 0; i + 1 < xys.length; i++) {
+          if (segsBetween(i, i + 1) <= 6) return true;
+        }
+        return false;
+      }
+    }
+  };
+
+  const editPoints = (dr: Drawing, d: typeof dragRef.current, ptr: DrawPt): DrawPt[] => {
+    if (!d) return dr.points;
+    if (d.mode === "anchor") {
+      const pts = d.startPts.map((p) => ({ ...p }));
+      if (dr.type === "rect" && pts.length === 4) {
+        const f = pts[(d.anchorIdx + 2) % 4];
+        const t0 = Math.min(ptr.time, f.time);
+        const t1 = Math.max(ptr.time, f.time);
+        const p0 = Math.min(ptr.price, f.price);
+        const p1 = Math.max(ptr.price, f.price);
+        return [
+          { time: t0, price: p1 },
+          { time: t1, price: p1 },
+          { time: t1, price: p0 },
+          { time: t0, price: p0 },
+        ];
+      }
+      if (dr.type === "ellipse" && pts.length === 2) {
+        const f = pts[(d.anchorIdx + 1) % 2];
+        const t0 = Math.min(ptr.time, f.time);
+        const t1 = Math.max(ptr.time, f.time);
+        const p0 = Math.min(ptr.price, f.price);
+        const p1 = Math.max(ptr.price, f.price);
+        return [
+          { time: t0, price: p1 },
+          { time: t1, price: p0 },
+        ];
+      }
+      pts[d.anchorIdx] = ptr;
+      return pts;
+    }
+    const dT = ptr.time - d.startPointer.time;
+    const dP = ptr.price - d.startPointer.price;
+    return d.startPts.map((p) => ({ time: p.time + dT, price: p.price + dP }));
+  };
+
+  const drawingActive = tool !== "cursor" && tool !== "crosshair";
+
+  const onOverlayClick = (e: React.MouseEvent) => {
+    if (!drawingActive) return;
+    const raw = fromPointer(e);
+    if (!raw) return;
+    const pt = applySnap(raw);
+    const meta = TOOL_META[tool];
+    if (meta.clicks === 1) {
+      if (tool === "text" || tool === "note") {
+        const text = window.prompt(tool === "text" ? "Text" : "Note");
+        if (text) commitDrawing(tool, [pt], text);
+        else {
+          setTool("cursor");
+          setPending([]);
+        }
+        return;
+      }
+      commitDrawing(tool, [pt]);
       return;
     }
-    if (tool === "trend" || tool === "measure") {
-      const next = [...pending, pt];
-      if (next.length >= 2) finishTwo(next, tool);
-      else setPending(next);
-      return;
-    }
-    if (tool === "path" || tool === "draw") {
+    if (meta.clicks === "path") {
       const next = [...pending, pt];
       setPending(next);
-      // click near the first point closes the shape
       if (next.length >= 3) {
         const a = toXY(next[0]);
         const b = toXY(pt);
-        if (a && b && Math.hypot(a.x - b.x, a.y - b.y) < 12) {
-          setDrawings((d) => [
-            ...d,
-            { id: nextDrawIdRef.current++, type: tool, points: next },
-          ]);
-          setPending([]);
+        if (a && b && Math.hypot(a.x - b.x, a.y - b.y) < 12) commitDrawing("path", next);
+      }
+      return;
+    }
+    if (typeof meta.clicks === "number") {
+      const next = [...pending, pt];
+      if (next.length >= meta.clicks) {
+        let points = next;
+        if (tool === "channel" && points.length === 2) {
+          const off = points[1].price - points[0].price || points[0].price * 0.01;
+          points = [
+            points[0],
+            points[1],
+            { time: points[1].time, price: points[1].price + off },
+          ];
         }
+        commitDrawing(tool, points);
+      } else {
+        setPending(next);
       }
     }
   };
 
   const onOverlayDown = (e: React.MouseEvent) => {
-    if (tool !== "draw") return;
-    const pt = fromPointer(e);
-    if (!pt) return;
-    setPending([pt]);
+    if (tool !== "brush" && tool !== "highlight") return;
+    const raw = fromPointer(e);
+    if (!raw) return;
+    setPending([applySnap(raw)]);
   };
 
   const onOverlayMove = (e: React.MouseEvent) => {
-    if (tool !== "draw" && tool !== "path" && pending.length === 0) return;
-    const pt = fromPointer(e);
-    if (!pt) return;
+    if (!drawingActive) return;
+    const raw = fromPointer(e);
+    if (!raw) return;
+    const pt = applySnap(raw);
     setHoverPt(pt);
-    if (tool === "draw" && pending.length > 0) {
+    if ((tool === "brush" || tool === "highlight") && pending.length > 0) {
       const lastPt = pending[pending.length - 1];
       if (lastPt && lastPt.time !== pt.time) setPending((p) => [...p, pt]);
     }
   };
 
   const onOverlayUp = () => {
-    if (tool !== "draw" || pending.length < 2) return;
-    setDrawings((d) => [
-      ...d,
-      { id: nextDrawIdRef.current++, type: "draw", points: pending },
-    ]);
-    setPending([]);
+    if (tool !== "brush" && tool !== "highlight") return;
+    if (pending.length < 2) {
+      setPending([]);
+      return;
+    }
+    commitDrawing(tool, pending);
   };
 
-  const drawingActive = tool !== "cursor" && tool !== "crosshair";
+  // ------------------------- cursor tool: select / move / resize via window
+  useEffect(() => {
+    if (!showTools) return;
+    const onDown = (e: MouseEvent) => {
+      if (tool !== "cursor" || e.button !== 0 || !api) return;
+      const el = drawOverlayRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      if (x < 0 || y < 0 || x > rect.width || y > rect.height) return;
+      const hit = hitTest(x, y);
+      if (!hit) {
+        setSelId(null);
+        return;
+      }
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      setSelId(hit.id);
+      const dr = drawingsRef.current.find((d) => d.id === hit.id);
+      const raw = fromMouseEvent(e);
+      if (!dr || !raw) return;
+      dragRef.current = {
+        mode: hit.kind === "anchor" ? "anchor" : "move",
+        anchorIdx: hit.idx,
+        startPts: dr.points.map((q) => ({ ...q })),
+        startPointer: applySnap(raw),
+        pushed: false,
+        id: hit.id,
+      };
+    };
+    const onMove = (e: MouseEvent) => {
+      const d = dragRef.current;
+      if (!d || tool !== "cursor") return;
+      const raw = fromMouseEvent(e);
+      if (!raw) return;
+      const ptr = applySnap(raw);
+      if (!d.pushed) {
+        pushHistory(drawingsRef.current);
+        d.pushed = true;
+      }
+      setDrawings((prev) =>
+        prev.map((dr) =>
+          dr.id === d.id ? { ...dr, points: editPoints(dr, d, ptr) } : dr,
+        ),
+      );
+    };
+    const onUp = () => {
+      dragRef.current = null;
+    };
+    window.addEventListener("mousedown", onDown, true);
+    window.addEventListener("mousemove", onMove, true);
+    window.addEventListener("mouseup", onUp, true);
+    return () => {
+      window.removeEventListener("mousedown", onDown, true);
+      window.removeEventListener("mousemove", onMove, true);
+      window.removeEventListener("mouseup", onUp, true);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showTools, tool, api, magnetOn, timeframe]);
 
-  const renderPoly = (pts: DrawPt[], color: string, dashed = false) => {
+  const renderPoly = (
+    pts: DrawPt[],
+    color: string,
+    dashed = false,
+    width = 1.5,
+    opacity = 1,
+  ) => {
     const coords = pts.map(toXY).filter((c): c is { x: number; y: number } => c !== null);
     if (coords.length < 2) return null;
     const d = coords.map((c, i) => `${i === 0 ? "M" : "L"}${c.x},${c.y}`).join(" ");
@@ -1477,75 +1984,488 @@ function PriceChart({
         d={d}
         fill="none"
         stroke={color}
-        strokeWidth={1.5}
+        strokeWidth={width}
         strokeDasharray={dashed ? "6 4" : undefined}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        opacity={opacity}
         vectorEffect="non-scaling-stroke"
       />
     );
   };
 
+  /** extend a segment through p1 to the plot edge (ray / info line helper) */
+  const extendedLine = (
+    a: { x: number; y: number },
+    b: { x: number; y: number },
+    dir: "right" | "both",
+  ): { x1: number; y1: number; x2: number; y2: number } | null => {
+    const W = box.w;
+    const H = box.h;
+    if (W <= 0 || H <= 0) return null;
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    if (Math.abs(dx) < 0.5) {
+      return dir === "both"
+        ? { x1: a.x, y1: 0, x2: a.x, y2: H }
+        : { x1: a.x, y1: a.y, x2: a.x, y2: dy >= 0 ? H : 0 };
+    }
+    const yAt = (x: number) => a.y + (dy * (x - a.x)) / dx;
+    if (dir === "both") return { x1: 0, y1: yAt(0), x2: W, y2: yAt(W) };
+    const endX = dx >= 0 ? W : 0;
+    return { x1: a.x, y1: a.y, x2: endX, y2: yAt(endX) };
+  };
+
+  const DEFAULT_COLOR: Partial<Record<Drawing["type"], string>> = {
+    trend: "#2196f3",
+    ray: "#2196f3",
+    infoline: "#8b8b93",
+    channel: "#2196f3",
+    hline: "#d4af37",
+    vline: "#d4af37",
+    arrowup: "#16c784",
+    arrowdown: "#ea3943",
+    fib: "#d4af37",
+    fibext: "#d4af37",
+    rect: "rgba(212,175,55,0.9)",
+    triangle: "rgba(212,175,55,0.9)",
+    ellipse: "rgba(212,175,55,0.9)",
+    brush: "#d4af37",
+    highlight: "#d4af37",
+    path: "rgba(212,175,55,0.9)",
+    text: "#e8e8ec",
+    label: "#d4af37",
+    note: "#d4af37",
+    daterange: "#2196f3",
+    measure: "#d4af37",
+  };
+
+  const FIB_LEVELS = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
+  const FIB_EXT_LEVELS = [0, 0.382, 0.5, 0.618, 1, 1.272, 1.618];
+  const fibColor = (k: number) =>
+    k === 0.5 ? "#e8e8ec" : k <= 0.382 ? "#16c784" : k >= 0.618 ? "#ea3943" : "#d4af37";
+
+  const renderFibLevels = (
+    dr: Drawing,
+    color: string,
+    ext: boolean,
+  ) => {
+    if (dr.points.length < 2) return null;
+    const a = dr.points[0];
+    const b = dr.points[1];
+    const xyA = toXY(a);
+    const xyB = toXY(b);
+    if (!xyA || !xyB) return null;
+    const base = ext ? (dr.points[2]?.price ?? b.price) : a.price;
+    const span = b.price - a.price;
+    const left = Math.min(xyA.x, xyB.x) - 40;
+    const right = Math.max(xyA.x, xyB.x) + 120;
+    const levels = ext ? FIB_EXT_LEVELS : FIB_LEVELS;
+    const W = box.w;
+    return (
+      <g key={dr.id}>
+        <line
+          x1={xyA.x}
+          y1={xyA.y}
+          x2={xyA.x}
+          y2={xyB.y}
+          stroke={color}
+          strokeWidth={1}
+          strokeDasharray="4 4"
+          opacity={0.6}
+          vectorEffect="non-scaling-stroke"
+        />
+        <line
+          x1={xyB.x}
+          y1={xyA.y}
+          x2={xyB.x}
+          y2={xyB.y}
+          stroke={color}
+          strokeWidth={1}
+          strokeDasharray="4 4"
+          opacity={0.6}
+          vectorEffect="non-scaling-stroke"
+        />
+        {levels.map((k) => {
+          const price = base + span * k;
+          const y = xyA.y + ((price - a.price) / (span || 1)) * (xyB.y - xyA.y);
+          const c = fibColor(k);
+          const label = `${(k * 100).toFixed(k * 100 % 1 === 0 ? 0 : 1)}%  ${fmtPrice(price)}`;
+          const lx = Math.min(right, (W || right) - 96);
+          return (
+            <g key={k}>
+              <line
+                x1={left}
+                y1={y}
+                x2={right}
+                y2={y}
+                stroke={c}
+                strokeWidth={1}
+                opacity={0.9}
+                vectorEffect="non-scaling-stroke"
+              />
+              <text
+                x={lx}
+                y={y - 3}
+                fill={c}
+                fontSize={9}
+                fontFamily="var(--font-geist-mono), monospace"
+              >
+                {label}
+              </text>
+            </g>
+          );
+        })}
+      </g>
+    );
+  };
+
   const renderDrawing = (dr: Drawing) => {
-    if (dr.type === "text" || dr.type === "note") {
-      const xy = toXY(dr.at);
-      if (!xy) return null;
-      if (dr.type === "text") {
+    if (dr.hidden) return null;
+    const color = dr.color ?? DEFAULT_COLOR[dr.type] ?? "#d4af37";
+    const p = dr.points;
+    const xy = p.length ? toXY(p[0]) : null;
+
+    switch (dr.type) {
+      case "hline": {
+        if (!xy) return null;
+        const W = box.w;
+        return (
+          <g key={dr.id}>
+            <line
+              x1={0}
+              y1={xy.y}
+              x2={W || 1}
+              y2={xy.y}
+              stroke={color}
+              strokeWidth={1}
+              strokeDasharray="5 4"
+              vectorEffect="non-scaling-stroke"
+            />
+            <rect x={(W || 70) - 68} y={xy.y - 8} width={64} height={16} rx={2} fill={color} />
+            <text
+              x={(W || 70) - 64}
+              y={xy.y + 4}
+              fill="#050505"
+              fontSize={10}
+              fontWeight={700}
+              fontFamily="var(--font-geist-mono), monospace"
+            >
+              {fmtPrice(p[0].price)}
+            </text>
+          </g>
+        );
+      }
+      case "vline": {
+        if (!xy) return null;
+        const H = box.h;
+        return (
+          <g key={dr.id}>
+            <line
+              x1={xy.x}
+              y1={0}
+              x2={xy.x}
+              y2={H || 1}
+              stroke={color}
+              strokeWidth={1}
+              strokeDasharray="5 4"
+              vectorEffect="non-scaling-stroke"
+            />
+            <rect x={xy.x - 34} y={(H || 20) - 18} width={68} height={16} rx={2} fill={color} />
+            <text
+              x={xy.x - 30}
+              y={(H || 20) - 6}
+              fill="#050505"
+              fontSize={10}
+              fontWeight={700}
+              fontFamily="var(--font-geist-mono), monospace"
+            >
+              {fmtTime(p[0].time)}
+            </text>
+          </g>
+        );
+      }
+      case "trend":
+        return <g key={dr.id}>{renderPoly(p, color)}</g>;
+      case "ray":
+      case "infoline": {
+        if (p.length < 2) return null;
+        const a = toXY(p[0]);
+        const b = toXY(p[1]);
+        if (!a || !b) return null;
+        const ln = extendedLine(a, b, dr.type === "ray" ? "right" : "both");
+        if (!ln) return renderPoly(p, color);
+        return (
+          <g key={dr.id}>
+            <line
+              x1={ln.x1}
+              y1={ln.y1}
+              x2={ln.x2}
+              y2={ln.y2}
+              stroke={color}
+              strokeWidth={1.5}
+              vectorEffect="non-scaling-stroke"
+            />
+            <circle cx={a.x} cy={a.y} r={3} fill={color} />
+            <circle cx={b.x} cy={b.y} r={3} fill={color} />
+          </g>
+        );
+      }
+      case "channel": {
+        if (p.length < 3) return null;
+        const a = toXY(p[0]);
+        const b = toXY(p[1]);
+        const b2 = toXY(p[2]);
+        if (!a || !b || !b2) return null;
+        const off = p[2].price - p[1].price;
+        const a2 = toXY({ time: p[0].time, price: p[0].price + off });
+        const l1 = extendedLine(a, b, "right");
+        const l2 = a2 ? extendedLine(a2, b2, "right") : null;
+        return (
+          <g key={dr.id}>
+            {l1 && (
+              <line
+                x1={l1.x1}
+                y1={l1.y1}
+                x2={l1.x2}
+                y2={l1.y2}
+                stroke={color}
+                strokeWidth={1.5}
+                vectorEffect="non-scaling-stroke"
+              />
+            )}
+            {l2 && (
+              <line
+                x1={l2.x1}
+                y1={l2.y1}
+                x2={l2.x2}
+                y2={l2.y2}
+                stroke={color}
+                strokeWidth={1.5}
+                strokeDasharray="6 4"
+                vectorEffect="non-scaling-stroke"
+              />
+            )}
+          </g>
+        );
+      }
+      case "arrowup":
+      case "arrowdown": {
+        if (p.length < 2 || !xy) return null;
+        const b = toXY(p[1]);
+        if (!b) return null;
+        const up = dr.type === "arrowup";
+        const head = up ? 10 : -10;
+        return (
+          <g key={dr.id}>
+            <line
+              x1={xy.x}
+              y1={xy.y}
+              x2={b.x}
+              y2={b.y - head}
+              stroke={color}
+              strokeWidth={2}
+              strokeLinecap="round"
+              vectorEffect="non-scaling-stroke"
+            />
+            <polygon
+              points={`${b.x},${b.y} ${b.x - 5},${b.y - head} ${b.x + 5},${b.y - head}`}
+              fill={color}
+            />
+          </g>
+        );
+      }
+      case "fib":
+        return renderFibLevels(dr, color, false);
+      case "fibext":
+        return renderFibLevels(dr, color, true);
+      case "rect": {
+        if (p.length < 4) return null;
+        const xys = p.map(toXY).filter((c): c is { x: number; y: number } => c !== null);
+        if (xys.length < 4) return null;
+        const d = `${xys.map((c, i) => `${i === 0 ? "M" : "L"}${c.x},${c.y}`).join(" ")} Z`;
+        return (
+          <g key={dr.id}>
+            <path d={d} fill="rgba(212,175,55,0.08)" stroke={color} strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
+          </g>
+        );
+      }
+      case "triangle": {
+        if (p.length < 3) return null;
+        const xys = p.map(toXY).filter((c): c is { x: number; y: number } => c !== null);
+        if (xys.length < 3) return null;
+        const d = `${xys.map((c, i) => `${i === 0 ? "M" : "L"}${c.x},${c.y}`).join(" ")} Z`;
+        return (
+          <g key={dr.id}>
+            <path d={d} fill="rgba(212,175,55,0.08)" stroke={color} strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
+          </g>
+        );
+      }
+      case "ellipse": {
+        if (p.length < 2 || !xy) return null;
+        const b = toXY(p[1]);
+        if (!b) return null;
+        const cx = (xy.x + b.x) / 2;
+        const cy = (xy.y + b.y) / 2;
+        const rx = Math.abs(b.x - xy.x) / 2;
+        const ry = Math.abs(b.y - xy.y) / 2;
+        return (
+          <g key={dr.id}>
+            <ellipse cx={cx} cy={cy} rx={rx} ry={ry} fill="rgba(212,175,55,0.08)" stroke={color} strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
+          </g>
+        );
+      }
+      case "brush":
+        return <g key={dr.id}>{renderPoly(p, color, false, 1.5)}</g>;
+      case "highlight":
+        return <g key={dr.id}>{renderPoly(p, color, false, 9, 0.35)}</g>;
+      case "path":
+        return <g key={dr.id}>{renderPoly(p, color)}</g>;
+      case "text": {
+        if (!xy) return null;
         return (
           <text
             key={dr.id}
             x={xy.x}
             y={xy.y}
-            fill="#e8e8ec"
+            fill={color}
             fontSize={11}
             fontFamily="var(--font-geist-sans), system-ui"
           >
-            {dr.text}
+            {dr.text ?? ""}
           </text>
         );
       }
-      return (
-        <g key={dr.id}>
-          <rect
-            x={xy.x}
-            y={xy.y - 36}
-            width={140}
-            height={36}
-            rx={4}
-            fill="rgba(212,175,55,0.15)"
-            stroke="#d4af37"
-            strokeWidth={1}
-          />
-          <text x={xy.x + 6} y={xy.y - 14} fill="#e8e8ec" fontSize={10}>
-            {dr.text.slice(0, 28)}
-          </text>
-        </g>
-      );
-    }
-    if (dr.type === "measure") {
-      if (dr.points.length < 2) return null;
-      const a = dr.points[0];
-      const b = dr.points[1];
-      if (!a || !b) return null;
-      const xy = toXY(a);
-      const pct = a.price ? ((b.price - a.price) / a.price) * 100 : 0;
-      const bars = Math.max(1, Math.round(Math.abs(b.time - a.time)));
-      return (
-        <g key={dr.id}>
-          {renderPoly(dr.points, "#d4af37", true)}
-          {xy && (
-            <text x={xy.x + 8} y={xy.y - 8} fill="#d4af37" fontSize={11} fontWeight={600}>
-              {pct >= 0 ? "+" : ""}
-              {pct.toFixed(2)}% · {bars}
+      case "label": {
+        if (!xy) return null;
+        const txt = fmtPrice(p[0].price);
+        const w = txt.length * 6.6 + 14;
+        return (
+          <g key={dr.id}>
+            <rect x={xy.x} y={xy.y - 9} width={w} height={18} rx={3} fill={color} />
+            <text
+              x={xy.x + w / 2}
+              y={xy.y + 4}
+              textAnchor="middle"
+              fill="#050505"
+              fontSize={11}
+              fontWeight={700}
+              fontFamily="var(--font-geist-mono), monospace"
+            >
+              {txt}
             </text>
-          )}
-        </g>
-      );
+          </g>
+        );
+      }
+      case "note": {
+        if (!xy) return null;
+        return (
+          <g key={dr.id}>
+            <rect
+              x={xy.x}
+              y={xy.y - 36}
+              width={140}
+              height={36}
+              rx={4}
+              fill="rgba(212,175,55,0.15)"
+              stroke={color}
+              strokeWidth={1}
+            />
+            <text x={xy.x + 6} y={xy.y - 14} fill="#e8e8ec" fontSize={10}>
+              {(dr.text ?? "").slice(0, 28)}
+            </text>
+          </g>
+        );
+      }
+      case "daterange": {
+        if (p.length < 2 || !xy) return null;
+        const b = toXY(p[1]);
+        if (!b) return null;
+        const x0 = Math.min(xy.x, b.x);
+        const x1 = Math.max(xy.x, b.x);
+        const y0 = Math.min(xy.y, b.y);
+        const y1 = Math.max(xy.y, b.y);
+        const t0 = Math.min(p[0].time, p[1].time);
+        const t1 = Math.max(p[0].time, p[1].time);
+        const bars = Math.max(1, Math.round((t1 - t0) / timeframeSeconds(timeframe)));
+        const pct = p[0].price ? ((p[1].price - p[0].price) / p[0].price) * 100 : 0;
+        return (
+          <g key={dr.id}>
+            <rect
+              x={x0}
+              y={y0}
+              width={x1 - x0}
+              height={y1 - y0}
+              fill="rgba(33,150,243,0.06)"
+              stroke={color}
+              strokeWidth={1}
+              strokeDasharray="5 4"
+              vectorEffect="non-scaling-stroke"
+            />
+            <text x={x0 + 4} y={y0 - 5} fill={color} fontSize={10} fontWeight={600}>
+              {bars} bars · {pct >= 0 ? "+" : ""}
+              {pct.toFixed(2)}% · {fmtTime(t0)} → {fmtTime(t1)}
+            </text>
+          </g>
+        );
+      }
+      case "measure": {
+        if (p.length < 2 || !xy) return null;
+        const b = toXY(p[1]);
+        if (!b) return null;
+        const dP = p[1].price - p[0].price;
+        const pct = p[0].price ? (dP / p[0].price) * 100 : 0;
+        const bars = Math.max(1, Math.round(Math.abs(p[1].time - p[0].time)));
+        const midX = (xy.x + b.x) / 2;
+        const midY = (xy.y + b.y) / 2;
+        return (
+          <g key={dr.id}>
+            <line
+              x1={xy.x}
+              y1={xy.y}
+              x2={b.x}
+              y2={b.y}
+              stroke={color}
+              strokeWidth={1.5}
+              strokeDasharray="6 4"
+              vectorEffect="non-scaling-stroke"
+            />
+            <circle cx={xy.x} cy={xy.y} r={3} fill={color} />
+            <circle cx={b.x} cy={b.y} r={3} fill={color} />
+            <rect
+              x={midX - 62}
+              y={midY - 22}
+              width={124}
+              height={17}
+              rx={3}
+              fill="rgba(5,5,5,0.85)"
+              stroke={color}
+              strokeWidth={1}
+            />
+            <text
+              x={midX}
+              y={midY - 10}
+              textAnchor="middle"
+              fill={color}
+              fontSize={10}
+              fontWeight={600}
+              fontFamily="var(--font-geist-mono), monospace"
+            >
+              {dP >= 0 ? "+" : "−"}
+              {fmtPrice(Math.abs(dP))} ({pct >= 0 ? "+" : ""}
+              {pct.toFixed(2)}%) · {bars}
+            </text>
+          </g>
+        );
+      }
+      default:
+        return null;
     }
-    const color = dr.type === "trend" ? "#2196f3" : "rgba(212,175,55,0.9)";
-    if (!("points" in dr)) return null;
-    return <g key={dr.id}>{renderPoly(dr.points, color)}</g>;
   };
 
-  const previewPts = hoverPt ? [...pending, hoverPt] : pending;
+  const previewPts =
+    drawingActive && pending.length > 0 && hoverPt ? [...pending, hoverPt] : [];
+  const selDrawing = selId != null ? drawings.find((d) => d.id === selId) : null;
   const legendBar = hoverLegend ?? lastLegend;
   const legendChange = legendBar && legendBar.open ? legendBar.close - legendBar.open : 0;
   const legendPct = legendBar && legendBar.open ? (legendChange / legendBar.open) * 100 : 0;
@@ -1707,42 +2627,166 @@ function PriceChart({
 
         {/* drawing toolbar */}
         {showTools && (
-          <div className="absolute left-2 top-2 z-20 flex flex-col gap-0.5 rounded-lg border border-border bg-panel/90 p-1 backdrop-blur">
-            {DRAW_TOOLS.map(({ key, icon: Icon, label }) => (
-              <button
-                key={key}
-                type="button"
-                title={label}
-                onClick={() => {
-                  setTool(key);
-                  setPending([]);
-                  setHoverPt(null);
-                }}
-                className={`rounded p-1.5 transition-colors ${
-                  tool === key
-                    ? "bg-gold/20 text-gold"
-                    : "text-muted/80 hover:bg-panel-2 hover:text-text"
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" strokeWidth={1.75} />
-              </button>
-            ))}
+          <div className="absolute left-2 top-2 z-20 flex max-h-[calc(100%-1rem)] flex-col gap-0.5 overflow-y-auto rounded-lg border border-border bg-panel/90 p-1 backdrop-blur">
+            {TOOL_ORDER.map((key, i) => {
+              const meta = TOOL_META[key];
+              const prev = i > 0 ? TOOL_META[TOOL_ORDER[i - 1]] : null;
+              const sep = prev !== null && prev.group !== meta.group;
+              return (
+                <div key={key}>
+                  {sep && <div className="my-1 border-t border-border" />}
+                  <button
+                    type="button"
+                    title={meta.label}
+                    onClick={() => {
+                      setTool(key);
+                      setPending([]);
+                      setHoverPt(null);
+                      dragRef.current = null;
+                    }}
+                    className={`rounded p-1.5 transition-colors ${
+                      tool === key
+                        ? "bg-gold/20 text-gold"
+                        : "text-muted/80 hover:bg-panel-2 hover:text-text"
+                    }`}
+                  >
+                    <meta.icon className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  </button>
+                </div>
+              );
+            })}
+            <div className="my-1 border-t border-border" />
             <button
               type="button"
-              title="Undo"
-              disabled={drawings.length === 0 && pending.length === 0}
+              title={magnetOn ? "Magnet: on (snap to OHLC)" : "Magnet: off"}
+              onClick={() => setMagnet(!magnetOn)}
+              className={`rounded p-1.5 transition-colors ${
+                magnetOn
+                  ? "bg-gold/20 text-gold"
+                  : "text-muted/80 hover:bg-panel-2 hover:text-text"
+              }`}
+            >
+              <Magnet className="h-3.5 w-3.5" strokeWidth={1.75} />
+            </button>
+            <button
+              type="button"
+              title="Objects list"
+              onClick={() => setTreeOpen((o) => !o)}
+              className={`rounded p-1.5 transition-colors ${
+                treeOpen
+                  ? "bg-gold/20 text-gold"
+                  : "text-muted/80 hover:bg-panel-2 hover:text-text"
+              }`}
+            >
+              <Layers className="h-3.5 w-3.5" strokeWidth={1.75} />
+            </button>
+            <button
+              type="button"
+              title="Undo (Ctrl+Z)"
+              disabled={histLen === 0 && pending.length === 0}
               onClick={() => {
                 if (pending.length > 0) {
                   setPending([]);
                   setHoverPt(null);
                 } else {
-                  setDrawings((d) => d.slice(0, -1));
+                  undo();
                 }
               }}
               className="rounded p-1.5 text-muted/80 transition-colors hover:bg-panel-2 hover:text-text disabled:opacity-30"
             >
               <Undo2 className="h-3.5 w-3.5" strokeWidth={1.75} />
             </button>
+            <button
+              type="button"
+              title="Redo (Ctrl+Shift+Z)"
+              disabled={redoLen === 0}
+              onClick={() => redo()}
+              className="rounded p-1.5 text-muted/80 transition-colors hover:bg-panel-2 hover:text-text disabled:opacity-30"
+            >
+              <Redo2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+            </button>
+          </div>
+        )}
+
+        {/* object tree (drawing list) */}
+        {showTools && treeOpen && (
+          <div className="absolute left-11 top-2 z-20 flex max-h-[calc(100%-1rem)] w-60 flex-col overflow-y-auto rounded-lg border border-border bg-panel/95 p-2 shadow-xl backdrop-blur">
+            <div className="mb-1 flex items-center justify-between">
+              <span className="text-[11px] font-semibold text-text">
+                Drawings ({drawings.length})
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  pushHistory(drawingsRef.current);
+                  setDrawings([]);
+                  setSelId(null);
+                }}
+                disabled={drawings.length === 0}
+                className="text-[10px] text-muted hover:text-bear disabled:opacity-40"
+              >
+                Clear all
+              </button>
+            </div>
+            {drawings.length === 0 && (
+              <div className="py-2 text-[11px] text-muted">
+                Nothing yet — pick a tool on the left.
+              </div>
+            )}
+            {[...drawings].reverse().map((dr) => (
+              <div
+                key={dr.id}
+                onClick={() => {
+                  setSelId(dr.id);
+                  setTool("cursor");
+                }}
+                className={`flex cursor-pointer items-center gap-1 rounded px-1 py-1 text-[11px] ${
+                  selId === dr.id
+                    ? "bg-gold/15 text-gold"
+                    : "text-muted hover:bg-panel-2 hover:text-text"
+                }`}
+              >
+                <button
+                  type="button"
+                  title={dr.hidden ? "Show" : "Hide"}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    pushHistory(drawingsRef.current);
+                    setDrawings((list) =>
+                      list.map((x) => (x.id === dr.id ? { ...x, hidden: !x.hidden } : x)),
+                    );
+                  }}
+                  className="rounded p-0.5 hover:bg-panel"
+                >
+                  {dr.hidden ? (
+                    <EyeOff className="h-3 w-3" strokeWidth={1.75} />
+                  ) : (
+                    <Eye className="h-3 w-3" strokeWidth={1.75} />
+                  )}
+                </button>
+                <span className="flex-1 truncate">
+                  {dr.text?.slice(0, 18) ||
+                    `${TOOL_META[dr.type].label}${
+                      (dr.type === "hline" || dr.type === "label") && dr.points[0]
+                        ? ` · ${fmtPrice(dr.points[0].price)}`
+                        : ""
+                    }`}
+                </span>
+                <button
+                  type="button"
+                  title="Delete"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    pushHistory(drawingsRef.current);
+                    setDrawings((list) => list.filter((x) => x.id !== dr.id));
+                    if (selId === dr.id) setSelId(null);
+                  }}
+                  className="rounded p-0.5 hover:bg-panel hover:text-bear"
+                >
+                  <Trash2 className="h-3 w-3" strokeWidth={1.75} />
+                </button>
+              </div>
+            ))}
           </div>
         )}
 
@@ -1754,28 +2798,53 @@ function PriceChart({
             aria-hidden
           >
             {drawings.map(renderDrawing)}
-            {previewPts.length >= 1 && hoverPt && renderPoly(previewPts, "#d4af37", true)}
+            {selDrawing && !selDrawing.hidden && (
+              <g>
+                {selDrawing.points.map((pt, i) => {
+                  const c = toXY(pt);
+                  if (!c) return null;
+                  return (
+                    <circle
+                      key={i}
+                      cx={c.x}
+                      cy={c.y}
+                      r={4.5}
+                      fill="#050505"
+                      stroke="#d4af37"
+                      strokeWidth={1.5}
+                    />
+                  );
+                })}
+              </g>
+            )}
+            {previewPts.length >= 1 && renderPoly(previewPts, "#d4af37", true)}
           </svg>
         )}
-        {showTools && drawingActive && (
+        {showTools && (
           <div
             ref={drawOverlayRef}
             className="absolute inset-0 z-[6]"
-            style={{ cursor: "crosshair" }}
-            onClick={onOverlayClick}
-            onMouseMove={onOverlayMove}
-            onMouseDown={onOverlayDown}
-            onMouseUp={onOverlayUp}
-            onMouseLeave={() => {
-              setHoverPt(null);
-              if (tool === "draw" && pending.length >= 2) {
-                setDrawings((d) => [
-                  ...d,
-                  { id: nextDrawIdRef.current++, type: "draw", points: pending },
-                ]);
-                setPending([]);
-              }
+            style={{
+              pointerEvents: drawingActive ? "auto" : "none",
+              cursor: drawingActive ? "crosshair" : undefined,
             }}
+            onClick={drawingActive ? onOverlayClick : undefined}
+            onMouseMove={drawingActive ? onOverlayMove : undefined}
+            onMouseDown={drawingActive ? onOverlayDown : undefined}
+            onMouseUp={drawingActive ? onOverlayUp : undefined}
+            onMouseLeave={
+              drawingActive
+                ? () => {
+                    setHoverPt(null);
+                    if (
+                      (tool === "brush" || tool === "highlight") &&
+                      pending.length >= 2
+                    ) {
+                      commitDrawing(tool, pending);
+                    }
+                  }
+                : undefined
+            }
           />
         )}
 

@@ -6,6 +6,8 @@ import PriceChart, {
   timeframeSeconds,
   type ApiHandle,
   type ChartStatus,
+  type ChartType,
+  type ScaleMode,
 } from "@/components/PriceChart";
 import StrategyPanel from "@/components/StrategyPanel";
 import SignalCard from "@/components/SignalCard";
@@ -71,6 +73,14 @@ function ChartInner() {
   const [range, setRange] = useState<{ first: number; last: number } | null>(null);
   const [indByPane, setIndByPane] = useState<IndicatorInst[][]>([]);
   const [indOpen, setIndOpen] = useState(false);
+  const [chartType, setChartType] = useState<ChartType>("candles");
+  const [scaleMode, setScaleMode] = useState<ScaleMode>("normal");
+  const [autoscale, setAutoscale] = useState(true);
+  const [showWatermark, setShowWatermark] = useState(true);
+  const [showCountdown, setShowCountdown] = useState(true);
+  const [showGrid, setShowGrid] = useState(true);
+  const [showVolume, setShowVolume] = useState(true);
+  const [gearOpen, setGearOpen] = useState(false);
 
   const activeIdx = Math.min(activeSlot, layout - 1, slots.length - 1);
   const market = slots[activeIdx].market;
@@ -526,6 +536,86 @@ function ChartInner() {
           </Button>
 
           <select
+            value={chartType}
+            onChange={(e) => setChartType(e.target.value as ChartType)}
+            className={`${inputCls} py-1.5 text-xs`}
+            title="Chart type"
+          >
+            <option value="candles">Candles</option>
+            <option value="hollow">Hollow</option>
+            <option value="bars">Bars</option>
+            <option value="line">Line</option>
+            <option value="area">Area</option>
+            <option value="baseline">Baseline</option>
+            <option value="heikin">Heikin Ashi</option>
+          </select>
+
+          <select
+            value={scaleMode}
+            onChange={(e) => setScaleMode(e.target.value as ScaleMode)}
+            className={`${inputCls} py-1.5 text-xs`}
+            title="Price scale mode"
+          >
+            <option value="normal">Scale: Normal</option>
+            <option value="log">Scale: Log</option>
+            <option value="percent">Scale: %</option>
+          </select>
+
+          <span title="Auto-fit the price scale">
+            <Button
+              size="sm"
+              variant={autoscale ? "gold" : "ghost"}
+              onClick={() => setAutoscale((v) => !v)}
+            >
+              Auto
+            </Button>
+          </span>
+
+          <div className="relative">
+            <Button size="sm" variant="ghost" onClick={() => setGearOpen((o) => !o)}>
+              Settings
+            </Button>
+            {gearOpen && (
+              <>
+                <div
+                  className="fixed inset-0 z-30"
+                  onClick={() => setGearOpen(false)}
+                />
+                <div className="absolute left-0 top-full z-40 mt-1 w-52 rounded-lg border border-border bg-panel p-2 shadow-xl">
+                  {(
+                    [
+                      ["Grid lines", showGrid, setShowGrid],
+                      ["Volume", showVolume, setShowVolume],
+                      ["Watermark", showWatermark, setShowWatermark],
+                      ["Bar countdown", showCountdown, setShowCountdown],
+                    ] as [string, boolean, (v: boolean) => void][]
+                  ).map(([label, on, set]) => (
+                    <button
+                      key={label}
+                      type="button"
+                      onClick={() => set(!on)}
+                      className="flex w-full items-center justify-between rounded px-2 py-1.5 text-xs text-text hover:bg-panel-2"
+                    >
+                      {label}
+                      <span
+                        className={`relative h-4 w-7 rounded-full transition-colors ${
+                          on ? "bg-gold" : "bg-border"
+                        }`}
+                      >
+                        <span
+                          className={`absolute top-0.5 h-3 w-3 rounded-full bg-black transition-all ${
+                            on ? "left-3.5" : "left-0.5"
+                          }`}
+                        />
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+
+          <select
             value={compareSymbol}
             onChange={(e) => setCompareSymbol(e.target.value)}
             className={`${inputCls} py-1.5 text-xs`}
@@ -638,6 +728,13 @@ function ChartInner() {
                   onCandlesLoaded={i === activeIdx ? handleCandlesLoaded : undefined}
                   registerApi={regFns[i]}
                   indicators={indByPane[i] ?? NO_INDICATORS}
+                  chartType={chartType}
+                  scaleMode={scaleMode}
+                  autoscale={autoscale}
+                  showWatermark={showWatermark}
+                  showCountdown={showCountdown}
+                  showGrid={showGrid}
+                  showVolume={showVolume}
                   showLegend
                   showTools={i === activeIdx}
                 />

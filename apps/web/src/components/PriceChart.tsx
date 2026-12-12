@@ -6,10 +6,15 @@ import {
   CandlestickSeries,
   HistogramSeries,
   LineSeries,
+  BarSeries,
+  AreaSeries,
+  BaselineSeries,
   CrosshairMode,
   ColorType,
   LineStyle,
+  PriceScaleMode,
   createSeriesMarkers,
+  createTextWatermark,
   type IChartApi,
   type ISeriesApi,
   type UTCTimestamp,
@@ -21,6 +26,7 @@ import {
   type MouseEventParams,
   type IPaneApi,
   type SeriesType,
+  type ITextWatermarkPluginApi,
 } from "lightweight-charts";
 import {
   Crosshair,
@@ -66,7 +72,7 @@ export interface LastCandle {
 /** Live handle for parent-driven drawing / snapshot (registered on mount). */
 export interface ApiHandle {
   chart: IChartApi;
-  series: ISeriesApi<"Candlestick">;
+  series: ISeriesApi<SeriesType>;
 }
 
 interface IndEntryLine {
@@ -86,6 +92,122 @@ function fmtIndVal(v: number): string {
   if (a >= 1000) return Math.round(v).toLocaleString("en-US");
   if (a >= 1) return v.toFixed(2);
   return v.toPrecision(4);
+}
+
+function fmtCountdown(sec: number): string {
+  if (sec <= 0) return "0s";
+  const d = Math.floor(sec / 86400);
+  const h = Math.floor((sec % 86400) / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m ${s}s`;
+  return `${s}s`;
+}
+
+export type ChartType =
+  | "candles"
+  | "hollow"
+  | "bars"
+  | "line"
+  | "area"
+  | "baseline"
+  | "heikin";
+
+export type ScaleMode = "normal" | "log" | "percent";
+
+type MainPoint = Parameters<ISeriesApi<SeriesType>["setData"]>[0][number];
+
+function heikin(candles: CandlesResponse["candles"]): CandlesResponse["candles"] {
+  let po = 0;
+  let pc = 0;
+  return candles.map((c, i) => {
+    const close = (c.open + c.high + c.low + c.close) / 4;
+    const open = i === 0 ? (c.open + c.close) / 2 : (po + pc) / 2;
+    po = open;
+    pc = close;
+    return {
+      time: c.time,
+      open,
+      high: Math.max(c.high, open, close),
+      low: Math.min(c.low, open, close),
+      close,
+      volume: c.volume,
+    };
+  });
+}
+
+function mainPoints(
+  candles: CandlesResponse["candles"],
+  type: ChartType
+): MainPoint[] {
+  if (type === "heikin") {
+    return heikin(candles).map((c) => ({
+      time: c.time as UTCTimestamp,
+      open: c.open,
+      high: c.high,
+      low: c.low,
+      close: c.close,
+    }));
+  }
+  if (type === "line" || type === "area" || type === "baseline") {
+    return candles.map((c) => ({ time: c.time as UTCTimestamp, value: c.close }));
+  }
+  return candles.map((c) => ({
+    time: c.time as UTCTimestamp,
+    open: c.open,
+    high: c.high,
+    low: c.low,
+    close: c.close,
+  }));
+}
+
+function addMainSeries(chart: IChartApi, type: ChartType): ISeriesApi<SeriesType> {
+  const bull = "#16c784";
+  const bear = "#ea3943";
+  switch (type) {
+    case "bars":
+      return chart.addSeries(BarSeries, { upColor: bull, downColor: bear, thinBars: false });
+    case "line":
+      return chart.addSeries(LineSeries, { color: "#d4af37", lineWidth: 2 });
+    case "area":
+      return chart.addSeries(AreaSeries, {
+        lineColor: "#d4af37",
+        topColor: "rgba(212,175,55,0.28)",
+        bottomColor: "rgba(212,175,55,0.02)",
+        lineWidth: 2,
+      });
+    case "baseline":
+      return chart.addSeries(BaselineSeries, {
+        baseValue: { type: "price", price: 1 },
+        topLineColor: bull,
+        topFillColor1: "rgba(22,199,132,0.28)",
+        topFillColor2: "rgba(22,199,132,0.05)",
+        bottomLineColor: bear,
+        bottomFillColor1: "rgba(234,57,67,0.05)",
+        bottomFillColor2: "rgba(234,57,67,0.28)",
+        lineWidth: 2,
+      });
+    case "hollow":
+      return chart.addSeries(CandlestickSeries, {
+        upColor: "transparent",
+        downColor: bear,
+        borderUpColor: bull,
+        borderDownColor: bear,
+        wickUpColor: bull,
+        wickDownColor: bear,
+      });
+    default:
+      return chart.addSeries(CandlestickSeries, {
+        upColor: bull,
+        downColor: bear,
+        borderUpColor: bull,
+        borderDownColor: bear,
+        wickUpColor: "rgba(22,199,132,0.75)",
+        wickDownColor: "rgba(234,57,67,0.75)",
+      });
+  }
 }
 
 interface Props {
@@ -117,6 +239,11 @@ interface Props {
   showLegend?: boolean;
   /** vertical drawing toolbar + drawing overlay (trend, text, measure, …) */
   showTools?: boolean;
+  chartType?: ChartType;
+  scaleMode?: ScaleMode;
+  autoscale?: boolean;
+  showWatermark?: boolean;
+  showCountdown?: boolean;
 }
 
 type Tool = "cursor" | "crosshair" | "trend" | "draw" | "text" | "measure" | "path" | "note";
@@ -170,10 +297,15 @@ function PriceChart({
   onCandlesLoaded,
   showLegend = false,
   showTools = false,
+  chartType = "candles",
+  scaleMode = "normal",
+  autoscale = true,
+  showWatermark = true,
+  showCountdown = true,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
-  const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  const candleSeriesRef = useRef<ISeriesApi<SeriesType> | null>(null);
   const volumeSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const markersRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
   const priceLinesRef = useRef<IPriceLine[]>([]);
@@ -190,6 +322,9 @@ function PriceChart({
   const historyLoadingRef = useRef(false);
   const hasMoreHistoryRef = useRef(true);
   const historyGenRef = useRef(0);
+  const chartTypeRef = useRef(chartType);
+  const builtTypeRef = useRef(chartType);
+  const wmRef = useRef<ITextWatermarkPluginApi<Time> | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
   // bump on every dataset apply (initial load, replay slice, history prepend)
   // so indicator overlays rebuild even when the bar count happens to be equal
@@ -344,14 +479,7 @@ function PriceChart({
       handleScale: true,
     });
 
-    const candleSeries = chart.addSeries(CandlestickSeries, {
-      upColor: "#16c784",
-      downColor: "#ea3943",
-      borderUpColor: "#16c784",
-      borderDownColor: "#ea3943",
-      wickUpColor: "rgba(22,199,132,0.75)",
-      wickDownColor: "rgba(234,57,67,0.75)",
-    });
+    const candleSeries = addMainSeries(chart, chartTypeRef.current);
 
     const volumeSeries = chart.addSeries(HistogramSeries, {
       priceFormat: { type: "volume" },
@@ -359,6 +487,28 @@ function PriceChart({
     });
     chart.priceScale("vol").applyOptions({
       scaleMargins: { top: 0.82, bottom: 0 },
+    });
+
+    wmRef.current = createTextWatermark(chart.panes()[0], {
+      visible: true,
+      horzAlign: "center",
+      vertAlign: "center",
+      lines: [
+        {
+          color: "rgba(212,175,55,0.07)",
+          text: "",
+          fontSize: 44,
+          fontFamily: "var(--font-geist-sans), system-ui",
+          fontStyle: "600",
+        },
+        {
+          color: "rgba(139,139,147,0.10)",
+          text: "",
+          fontSize: 18,
+          fontFamily: "var(--font-geist-sans), system-ui",
+          fontStyle: "",
+        },
+      ],
     });
 
     chartRef.current = chart;
@@ -372,13 +522,14 @@ function PriceChart({
     const onCrossInfo = (param: MouseEventParams) => {
       const priceTag = priceTagRef.current;
       const timeTag = timeTagRef.current;
+      const mainSeries = candleSeriesRef.current;
       const pt = param.point;
-      if (priceTag && timeTag) {
+      if (priceTag && timeTag && mainSeries) {
         if (!pt || param.time == null) {
           priceTag.style.display = "none";
           timeTag.style.display = "none";
         } else {
-          const price = candleSeries.coordinateToPrice(pt.y);
+          const price = mainSeries.coordinateToPrice(pt.y);
           if (price != null && pt.y >= 0 && pt.y <= el.clientHeight) {
             priceTag.textContent = fmtPrice(price);
             priceTag.style.top = `${Math.round(pt.y)}px`;
@@ -410,9 +561,11 @@ function PriceChart({
       hoverTimeRef.current = t;
       const idx = indIdxRef.current.get(t);
       setIndHover(idx != null ? buildIndEntries(idx) : null);
-      const data = param.seriesData.get(candleSeries) as
-        | { open: number; high: number; low: number; close: number }
-        | undefined;
+      const data = mainSeries
+        ? (param.seriesData.get(mainSeries) as
+            | { open: number; high: number; low: number; close: number }
+            | undefined)
+        : undefined;
       if (!data) return;
       const vol = (param.seriesData.get(volumeSeries) as { value?: number } | undefined)
         ?.value;
@@ -432,6 +585,7 @@ function PriceChart({
       registerApiRef.current?.(null);
       setApi(null);
       indStateRef.current.clear();
+      wmRef.current = null;
       chart.remove();
       chartRef.current = null;
       candleSeriesRef.current = null;
@@ -439,6 +593,78 @@ function PriceChart({
       markersRef.current = null;
     };
   }, []);
+
+  // ------------------------------------- chart type switch → rebuild series
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart || builtTypeRef.current === chartType) return;
+    builtTypeRef.current = chartType;
+    chartTypeRef.current = chartType;
+    const old = candleSeriesRef.current;
+    if (old) {
+      try {
+        chart.removeSeries(old);
+      } catch {
+        /* already gone */
+      }
+    }
+    const all = candlesRef.current;
+    const s = addMainSeries(chart, chartType);
+    candleSeriesRef.current = s;
+    markersRef.current = createSeriesMarkers(s, []);
+    priceLinesRef.current = [];
+    const cursor = replayToRef.current;
+    const shown = cursor != null ? all.filter((c) => c.time <= cursor) : all;
+    s.setData(mainPoints(shown, chartType));
+    if (chartType === "baseline" && all.length > 0) {
+      try {
+        s.applyOptions({ baseValue: { type: "price", price: all[0].close } });
+      } catch {
+        /* not a baseline series */
+      }
+    }
+    registerApiRef.current?.({ chart, series: s });
+    setApi({ chart, series: s });
+  }, [chartType]);
+
+  // ------------------------------------------------------- scale modes
+  useEffect(() => {
+    chartRef.current?.priceScale("right").applyOptions({
+      mode:
+        scaleMode === "log"
+          ? PriceScaleMode.Logarithmic
+          : scaleMode === "percent"
+            ? PriceScaleMode.Percentage
+            : PriceScaleMode.Normal,
+    });
+  }, [scaleMode]);
+
+  useEffect(() => {
+    chartRef.current?.priceScale("right").setAutoScale(autoscale);
+  }, [autoscale]);
+
+  // --------------------------------------------------------- watermark
+  useEffect(() => {
+    wmRef.current?.applyOptions({
+      visible: showWatermark,
+      lines: [
+        {
+          color: "rgba(212,175,55,0.07)",
+          text: `${symbol} · ${market.toUpperCase()}`,
+          fontSize: 44,
+          fontFamily: "var(--font-geist-sans), system-ui",
+          fontStyle: "600",
+        },
+        {
+          color: "rgba(139,139,147,0.10)",
+          text: timeframe,
+          fontSize: 18,
+          fontFamily: "var(--font-geist-sans), system-ui",
+          fontStyle: "",
+        },
+      ],
+    });
+  }, [showWatermark, symbol, timeframe, market]);
 
   // ------------------------------------------------- indicator overlays
   // re-runs when instances change, candle data changes, or live ticks land
@@ -650,15 +876,14 @@ function PriceChart({
       const cursor = replayToRef.current;
       const shown = cursor != null ? all.filter((c) => c.time <= cursor) : all;
       candlesRef.current = all;
-      cs.setData(
-        shown.map((c) => ({
-          time: c.time as UTCTimestamp,
-          open: c.open,
-          high: c.high,
-          low: c.low,
-          close: c.close,
-        }))
-      );
+      cs.setData(mainPoints(shown, chartTypeRef.current));
+      if (chartTypeRef.current === "baseline" && all.length > 0) {
+        try {
+          cs.applyOptions({ baseValue: { type: "price", price: all[0].close } });
+        } catch {
+          /* not a baseline series */
+        }
+      }
       vs.setData(
         shown.map((c) => ({
           time: c.time as UTCTimestamp,
@@ -794,15 +1019,7 @@ function PriceChart({
       const merged = [...older, ...existing];
       candlesRef.current = merged;
 
-      cs.setData(
-        merged.map((c) => ({
-          time: c.time as UTCTimestamp,
-          open: c.open,
-          high: c.high,
-          low: c.low,
-          close: c.close,
-        }))
-      );
+      cs.setData(mainPoints(merged, chartTypeRef.current));
       vs.setData(
         merged.map((c) => ({
           time: c.time as UTCTimestamp,
@@ -936,42 +1153,64 @@ function PriceChart({
             const tfSeconds = timeframeSeconds(timeframe);
             const bucket = Math.floor(t / tfSeconds) * tfSeconds;
             const prev = lastCandleRef.current;
-            if (prev && prev.time === bucket) {
-              const next = {
-                time: bucket as UTCTimestamp,
-                open: prev.open,
-                high: Math.max(prev.high, q.last),
-                low: Math.min(prev.low, q.last),
-                close: q.last,
-                volume: prev.volume ?? 0,
-              };
-              cs.update(next);
-              publishLast(next);
-              vs?.update({
-                time: bucket as UTCTimestamp,
-                value: next.volume,
-                color:
-                  next.close >= next.open
-                    ? "rgba(22,199,132,0.35)"
-                    : "rgba(234,57,67,0.35)",
-              });
+            const next =
+              prev && prev.time === bucket
+                ? {
+                    time: bucket as UTCTimestamp,
+                    open: prev.open,
+                    high: Math.max(prev.high, q.last),
+                    low: Math.min(prev.low, q.last),
+                    close: q.last,
+                    volume: prev.volume ?? 0,
+                  }
+                : {
+                    time: bucket as UTCTimestamp,
+                    open: q.last,
+                    high: q.last,
+                    low: q.last,
+                    close: q.last,
+                    volume: 0,
+                  };
+            const raw = candlesRef.current;
+            const lastRaw = raw.length ? raw[raw.length - 1] : null;
+            const rawOut = {
+              time: bucket,
+              open: next.open,
+              high: next.high,
+              low: next.low,
+              close: next.close,
+              volume: next.volume ?? 0,
+            };
+            if (lastRaw && lastRaw.time === bucket) raw[raw.length - 1] = rawOut;
+            else if (!lastRaw || bucket > lastRaw.time) raw.push(rawOut);
+
+            const type = chartTypeRef.current;
+            if (type === "heikin") {
+              const ha = heikin(raw);
+              const lastHa = ha[ha.length - 1];
+              if (lastHa) {
+                cs.update({
+                  time: lastHa.time as UTCTimestamp,
+                  open: lastHa.open,
+                  high: lastHa.high,
+                  low: lastHa.low,
+                  close: lastHa.close,
+                });
+              }
+            } else if (type === "line" || type === "area" || type === "baseline") {
+              cs.update({ time: next.time, value: next.close });
             } else {
-              const next = {
-                time: bucket as UTCTimestamp,
-                open: q.last,
-                high: q.last,
-                low: q.last,
-                close: q.last,
-                volume: 0,
-              };
               cs.update(next);
-              publishLast(next);
-              vs?.update({
-                time: bucket as UTCTimestamp,
-                value: 0,
-                color: "rgba(22,199,132,0.35)",
-              });
             }
+            publishLast(next);
+            vs?.update({
+              time: bucket as UTCTimestamp,
+              value: next.volume,
+              color:
+                next.close >= next.open
+                  ? "rgba(22,199,132,0.35)"
+                  : "rgba(234,57,67,0.35)",
+            });
             updateStatus({ lastUpdateMs: Date.now(), stale: false });
           } else if (msg.type === "heartbeat") {
             if (msg.stale && replayToRef.current == null) updateStatus({ stale: true });
@@ -1103,7 +1342,7 @@ function PriceChart({
       });
     }
     if (markers.length) markersRef.current?.setMarkers(markers);
-  }, [analysis]);
+  }, [analysis, chartType]);
 
   // --------------------------------------------------------- staleness tick
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -1111,6 +1350,13 @@ function PriceChart({
     const t = setInterval(() => setNowMs(Date.now()), 15_000);
     return () => clearInterval(t);
   }, []);
+
+  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
+  useEffect(() => {
+    if (!showCountdown) return;
+    const t = window.setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 1000);
+    return () => window.clearInterval(t);
+  }, [showCountdown]);
 
   const toggleFullscreen = () => {
     const el = containerRef.current?.parentElement?.parentElement;
@@ -1304,6 +1550,10 @@ function PriceChart({
   const legendChange = legendBar && legendBar.open ? legendBar.close - legendBar.open : 0;
   const legendPct = legendBar && legendBar.open ? (legendChange / legendBar.open) * 100 : 0;
   const legendUp = legendChange >= 0;
+  const countdownSec =
+    showCountdown && replayTo == null && lastLegend
+      ? Math.max(0, lastLegend.time + timeframeSeconds(timeframe) - nowSec)
+      : null;
 
   return (
     <div className="flex h-full min-h-0 flex-col rounded-lg border border-border bg-panel">
@@ -1419,6 +1669,14 @@ function PriceChart({
                 </span>
                 {legendBar.volume != null && (
                   <span>Vol {fmtCompact(legendBar.volume)}</span>
+                )}
+                {countdownSec != null && (
+                  <span
+                    className="text-gold"
+                    title="Time until the current bar closes"
+                  >
+                    {fmtCountdown(countdownSec)}
+                  </span>
                 )}
               </span>
             )}

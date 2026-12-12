@@ -10,6 +10,7 @@ import PriceChart, {
 import StrategyPanel from "@/components/StrategyPanel";
 import SignalCard from "@/components/SignalCard";
 import Watchlist from "@/components/Watchlist";
+import IndicatorDialog from "@/components/IndicatorDialog";
 import { useToast } from "@/components/Toast";
 import { Button, StatusDot, inputCls } from "@/components/ui";
 import {
@@ -21,9 +22,12 @@ import {
   type AnalyzeResponse,
 } from "@/lib/api";
 import type { Market, Timeframe } from "@/lib/types";
+import type { IndicatorInst } from "@/lib/indicators";
 import { fmtTime } from "@/lib/format";
 import type { MouseEventParams, Time } from "lightweight-charts";
 type Slot = { market: Market; symbol: string };
+
+const NO_INDICATORS: IndicatorInst[] = [];
 
 type ReplayState = {
   active: boolean;
@@ -65,6 +69,8 @@ function ChartInner() {
   const [compareOptions, setCompareOptions] = useState<string[]>([]);
   const [replay, setReplay] = useState<ReplayState>(IDLE_REPLAY);
   const [range, setRange] = useState<{ first: number; last: number } | null>(null);
+  const [indByPane, setIndByPane] = useState<IndicatorInst[][]>([]);
+  const [indOpen, setIndOpen] = useState(false);
 
   const activeIdx = Math.min(activeSlot, layout - 1, slots.length - 1);
   const market = slots[activeIdx].market;
@@ -515,6 +521,10 @@ function ChartInner() {
             ))}
           </div>
 
+          <Button size="sm" variant="ghost" onClick={() => setIndOpen(true)}>
+            ƒx Indicators
+          </Button>
+
           <select
             value={compareSymbol}
             onChange={(e) => setCompareSymbol(e.target.value)}
@@ -627,6 +637,7 @@ function ChartInner() {
                   compare={i === activeIdx ? compareTarget : null}
                   onCandlesLoaded={i === activeIdx ? handleCandlesLoaded : undefined}
                   registerApi={regFns[i]}
+                  indicators={indByPane[i] ?? NO_INDICATORS}
                   showLegend
                   showTools={i === activeIdx}
                 />
@@ -711,6 +722,19 @@ function ChartInner() {
           </div>
         </div>
       </div>
+
+      <IndicatorDialog
+        open={indOpen}
+        value={indByPane[activeIdx] ?? NO_INDICATORS}
+        onChange={(v) =>
+          setIndByPane((prev) => {
+            const next = [...prev];
+            next[activeIdx] = v;
+            return next;
+          })
+        }
+        onClose={() => setIndOpen(false)}
+      />
     </div>
   );
 }

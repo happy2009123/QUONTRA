@@ -19,6 +19,8 @@ import {
   type Time,
   type LogicalRange,
   type MouseEventParams,
+  type IPaneApi,
+  type SeriesType,
 } from "lightweight-charts";
 import {
   Crosshair,
@@ -35,6 +37,14 @@ import {
 import { fetchCandles, wsUrl, type AnalyzeResponse, type CandlesResponse } from "@/lib/api";
 import type { Market, Timeframe } from "@/lib/types";
 import { fmtCompact, fmtPrice, fmtTime } from "@/lib/format";
+import {
+  computeIndicator,
+  indicatorMeta,
+  instLabel,
+  normalizeIndicators,
+  type ComputedOutput,
+  type IndicatorInst,
+} from "@/lib/indicators";
 
 const TIMEFRAMES: Timeframe[] = ["1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "1D", "1W"];
 
@@ -59,41 +69,23 @@ export interface ApiHandle {
   series: ISeriesApi<"Candlestick">;
 }
 
-function ema(vals: number[], period: number): (number | null)[] {
-  const out: (number | null)[] = Array(vals.length).fill(null);
-  if (vals.length < period) return out;
-  const k = 2 / (period + 1);
-  let e = vals.slice(0, period).reduce((a, b) => a + b, 0) / period;
-  out[period - 1] = e;
-  for (let i = period; i < vals.length; i++) {
-    e = vals[i] * k + e * (1 - k);
-    out[i] = e;
-  }
-  return out;
+interface IndEntryLine {
+  label: string;
+  color: string;
+  value: number;
 }
 
-function sma(vals: number[], period: number): (number | null)[] {
-  const out: (number | null)[] = Array(vals.length).fill(null);
-  let sum = 0;
-  for (let i = 0; i < vals.length; i++) {
-    sum += vals[i];
-    if (i >= period) sum -= vals[i - period];
-    if (i >= period - 1) out[i] = sum / period;
-  }
-  return out;
+interface IndEntry {
+  id: string;
+  name: string;
+  lines: IndEntryLine[];
 }
 
-function toLine(
-  times: UTCTimestamp[],
-  vals: (number | null)[],
-  color: string,
-  width = 1
-): { time: UTCTimestamp; value: number }[] {
-  const pts: { time: UTCTimestamp; value: number }[] = [];
-  for (let i = 0; i < vals.length; i++) {
-    if (vals[i] != null) pts.push({ time: times[i], value: vals[i] as number });
-  }
-  return pts.map((p) => ({ ...p, color, lineWidth: width }));
+function fmtIndVal(v: number): string {
+  const a = Math.abs(v);
+  if (a >= 1000) return Math.round(v).toLocaleString("en-US");
+  if (a >= 1) return v.toFixed(2);
+  return v.toPrecision(4);
 }
 
 interface Props {
@@ -109,8 +101,8 @@ interface Props {
   limit?: number;
   /** notified whenever the newest candle changes (REST load + live ticks) */
   onLastCandle?: (c: LastCandle | null) => void;
-  /** overlay indicator keys: ema20 | ema50 | sma50 | bb20 */
-  indicators?: string[];
+  /** overlay indicator instances (legacy string keys ema20/ema50/sma50/bb20 still accepted) */
+  indicators?: readonly (string | IndicatorInst)[];
   showGrid?: boolean;
   showVolume?: boolean;
   /** expose chart/series for parent drawing + screenshots */
@@ -190,11 +182,14 @@ function PriceChart({
   const onLastCandleRef = useRef(onLastCandle);
   const registerApiRef = useRef(registerApi);
   const candlesRef = useRef<CandlesResponse["candles"]>([]);
-  const indSeriesRef = useRef<Map<string, ISeriesApi<"Line">[]>>(new Map());
+  const indStateRef = useRef<
+    Map<string, { pane: IPaneApi<Time> | null; series: ISeriesApi<SeriesType>[] }>
+  >(new Map());
+  const indSrcRef = useRef<{ id: string; name: string; outputs: ComputedOutput[] }[]>([]);
+  const indIdxRef = useRef<Map<number, number>>(new Map());
   const historyLoadingRef = useRef(false);
   const hasMoreHistoryRef = useRef(true);
   const historyGenRef = useRef(0);
-  const rebuildIndRef = useRef(false);
   const [historyLoading, setHistoryLoading] = useState(false);
   // bump on every dataset apply (initial load, replay slice, history prepend)
   // so indicator overlays rebuild even when the bar count happens to be equal
@@ -230,9 +225,24 @@ function PriceChart({
   // ---------------------------------------------- TV-style OHLC legend state
   const [lastLegend, setLastLegend] = useState<LastCandle | null>(null);
   const [hoverLegend, setHoverLegend] = useState<LastCandle | null>(null);
+  const [indLatest, setIndLatest] = useState<IndEntry[] | null>(null);
+  const [indHover, setIndHover] = useState<IndEntry[] | null>(null);
   const legendAtRef = useRef(0);
   const legendBufRef = useRef<LastCandle | null>(null);
   const hoverTimeRef = useRef<number | null>(null);
+
+  const buildIndEntries = (idx: number): IndEntry[] | null => {
+    const out: IndEntry[] = [];
+    for (const s of indSrcRef.current) {
+      const lines: IndEntryLine[] = [];
+      for (const o of s.outputs) {
+        const v = o.values[idx];
+        if (v != null) lines.push({ label: o.label, color: o.color, value: v });
+      }
+      if (lines.length) out.push({ id: s.id, name: s.name, lines });
+    }
+    return out.length ? out : null;
+  };
 
   // --------------------------------------------------- axis crosshair tags
   const priceTagRef = useRef<HTMLDivElement>(null);
@@ -273,6 +283,7 @@ function PriceChart({
     legendAtRef.current = now;
     legendBufRef.current = null;
     setLastLegend(c);
+    setDataGen((g) => g + 1);
   }, []);
 
   // flush the throttled legend buffer
@@ -283,6 +294,7 @@ function PriceChart({
         legendBufRef.current = null;
         legendAtRef.current = performance.now();
         setLastLegend(buf);
+        setDataGen((g) => g + 1);
       }
     }, 150);
     return () => window.clearInterval(id);
@@ -390,11 +402,14 @@ function PriceChart({
         if (hoverTimeRef.current != null) {
           hoverTimeRef.current = null;
           setHoverLegend(null);
+          setIndHover(null);
         }
         return;
       }
       if (hoverTimeRef.current === t) return;
       hoverTimeRef.current = t;
+      const idx = indIdxRef.current.get(t);
+      setIndHover(idx != null ? buildIndEntries(idx) : null);
       const data = param.seriesData.get(candleSeries) as
         | { open: number; high: number; low: number; close: number }
         | undefined;
@@ -416,7 +431,7 @@ function PriceChart({
       chart.unsubscribeCrosshairMove(onCrossInfo);
       registerApiRef.current?.(null);
       setApi(null);
-      indSeriesRef.current.clear();
+      indStateRef.current.clear();
       chart.remove();
       chartRef.current = null;
       candleSeriesRef.current = null;
@@ -426,94 +441,124 @@ function PriceChart({
   }, []);
 
   // ------------------------------------------------- indicator overlays
-  // runs when indicators change OR after candles load/reload/history prepend
+  // re-runs when instances change, candle data changes, or live ticks land
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
-    const wanted = new Set(indicators);
-    if (wanted.size === 0 && indSeriesRef.current.size === 0) return;
-    // full rebuild when candle data changes; selective when only keys change
-    const rebuild = rebuildIndRef.current;
-    rebuildIndRef.current = false;
-    for (const [key, seriesArr] of indSeriesRef.current) {
-      if (rebuild || !wanted.has(key)) {
-        for (const s of seriesArr) {
-          try {
-            chart.removeSeries(s);
-          } catch {
-            /* already gone */
-          }
+    const insts = normalizeIndicators(indicators).filter((i) => i.visible !== false);
+
+    for (const [id, rec] of indStateRef.current) {
+      if (insts.some((i) => i.id === id)) continue;
+      for (const s of rec.series) {
+        try {
+          chart.removeSeries(s);
+        } catch {
+          /* already gone */
         }
-        indSeriesRef.current.delete(key);
       }
+      if (rec.pane) {
+        try {
+          chart.removePane(rec.pane.paneIndex());
+        } catch {
+          /* already gone */
+        }
+      }
+      indStateRef.current.delete(id);
     }
-    const cs = candlesRef.current;
-    if (cs.length === 0) return;
-    const times = cs.map((c) => c.time as UTCTimestamp);
-    const closes = cs.map((c) => c.close);
 
-    const add = (key: string, seriesList: ISeriesApi<"Line">[]) => {
-      indSeriesRef.current.set(key, seriesList);
-    };
+    const all = candlesRef.current;
+    if (insts.length === 0 || all.length === 0) {
+      indSrcRef.current = [];
+      indIdxRef.current = new Map();
+      setIndLatest(null);
+      setIndHover(null);
+      return;
+    }
 
-    for (const key of wanted) {
-      if (indSeriesRef.current.has(key)) continue;
-      if (key === "ema20" || key === "ema50") {
-        const period = key === "ema20" ? 20 : 50;
-        const s = chart.addSeries(LineSeries, {
-          color: key === "ema20" ? "#d4af37" : "#2196f3",
-          lineWidth: 1,
-          priceLineVisible: false,
-          lastValueVisible: false,
-          crosshairMarkerVisible: false,
-        });
-        s.setData(toLine(times, ema(closes, period), key === "ema20" ? "#d4af37" : "#2196f3"));
-        add(key, [s]);
-      } else if (key === "sma50") {
-        const s = chart.addSeries(LineSeries, {
-          color: "#ff9800",
-          lineWidth: 1,
-          priceLineVisible: false,
-          lastValueVisible: false,
-          crosshairMarkerVisible: false,
-        });
-        s.setData(toLine(times, sma(closes, 50), "#ff9800"));
-        add(key, [s]);
-      } else if (key === "bb20") {
-        const mid = sma(closes, 20);
-        const upper: (number | null)[] = [];
-        const lower: (number | null)[] = [];
-        for (let i = 0; i < closes.length; i++) {
-          if (mid[i] == null) {
-            upper.push(null);
-            lower.push(null);
-            continue;
-          }
-          const slice = closes.slice(Math.max(0, i - 19), i + 1);
-          const mean = mid[i] as number;
-          const variance =
-            slice.reduce((a, v) => a + (v - mean) * (v - mean), 0) / slice.length;
-          const sd = Math.sqrt(variance);
-          upper.push(mean + 2 * sd);
-          lower.push(mean - 2 * sd);
+    const cursor = replayToRef.current;
+    const shown = cursor != null ? all.filter((c) => c.time <= cursor) : all;
+    const times = shown.map((c) => c.time as UTCTimestamp);
+
+    const src: { id: string; name: string; outputs: ComputedOutput[] }[] = [];
+    for (const inst of insts) {
+      const outs = computeIndicator(inst, shown);
+      let rec = indStateRef.current.get(inst.id);
+      if (!rec) {
+        const meta = indicatorMeta(inst.key);
+        if (meta.kind === "oscillator") {
+          const pane = chart.addPane();
+          pane.setStretchFactor(0.35);
+          rec = {
+            pane,
+            series: outs.map((o) =>
+              o.kind === "histogram"
+                ? pane.addSeries(HistogramSeries, {
+                    priceLineVisible: false,
+                    lastValueVisible: true,
+                  })
+                : pane.addSeries(LineSeries, {
+                    priceLineVisible: false,
+                    lastValueVisible: true,
+                    crosshairMarkerVisible: false,
+                  })
+            ),
+          };
+        } else {
+          rec = {
+            pane: null,
+            series: outs.map((o) =>
+              chart.addSeries(LineSeries, {
+                color: o.color,
+                lineWidth: 1,
+                priceLineVisible: false,
+                lastValueVisible: false,
+                crosshairMarkerVisible: false,
+              })
+            ),
+          };
         }
-        const mk = (vals: (number | null)[], color: string) => {
-          const s = chart.addSeries(LineSeries, {
-            color,
-            lineWidth: 1,
-            priceLineVisible: false,
-            lastValueVisible: false,
-            crosshairMarkerVisible: false,
-          });
-          s.setData(toLine(times, vals, color));
-          return s;
-        };
-        add(key, [
-          mk(upper, "rgba(212,175,55,0.55)"),
-          mk(mid, "rgba(139,139,147,0.8)"),
-          mk(lower, "rgba(212,175,55,0.55)"),
-        ]);
+        indStateRef.current.set(inst.id, rec);
       }
+      const target = rec;
+      outs.forEach((o, i) => {
+        const s = target.series[i];
+        if (!s) return;
+        if (o.kind === "histogram") {
+          const pts: { time: UTCTimestamp; value: number; color: string }[] = [];
+          for (let j = 0; j < times.length; j++) {
+            const v = o.values[j];
+            if (v == null) continue;
+            pts.push({ time: times[j], value: v, color: o.barColors?.[j] || o.color });
+          }
+          s.setData(pts);
+        } else {
+          const pts: { time: UTCTimestamp; value: number; color: string; lineWidth: number }[] = [];
+          for (let j = 0; j < times.length; j++) {
+            const v = o.values[j];
+            if (v == null) continue;
+            pts.push({
+              time: times[j],
+              value: v,
+              color: o.barColors?.[j] || o.color,
+              lineWidth: 1,
+            });
+          }
+          s.setData(pts);
+        }
+      });
+      src.push({ id: inst.id, name: instLabel(inst), outputs: outs });
+    }
+
+    indSrcRef.current = src;
+    const idxMap = new Map<number, number>();
+    for (let i = 0; i < shown.length; i++) idxMap.set(shown[i].time, i);
+    indIdxRef.current = idxMap;
+
+    setIndLatest(buildIndEntries(shown.length - 1));
+    const ht = hoverTimeRef.current;
+    if (ht != null) {
+      const hi = idxMap.get(ht);
+      setIndHover(hi != null ? buildIndEntries(hi) : null);
     }
   }, [indicators, dataGen]);
 
@@ -641,7 +686,6 @@ function PriceChart({
       }
       const last = shown[shown.length - 1];
       publishLast(last ?? null);
-      rebuildIndRef.current = true;
       setDataGen((g) => g + 1);
       updateStatus({ candleCount: shown.length });
     },
@@ -776,7 +820,6 @@ function PriceChart({
           to: range.to + older.length,
         });
       }
-      rebuildIndRef.current = true;
       setDataGen((g) => g + 1);
       updateStatus({ candleCount: merged.length });
     } catch {
@@ -1349,10 +1392,10 @@ function PriceChart({
       <div className="relative min-h-0 flex-1">
         <div ref={containerRef} className="absolute inset-0" />
 
-        {/* TV-style OHLC legend */}
+        {/* TV-style OHLC + indicator legend */}
         {showLegend && (
           <div
-            className={`pointer-events-none absolute top-1.5 z-10 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] ${
+            className={`pointer-events-none absolute top-1.5 z-10 flex flex-col gap-0.5 text-[11px] ${
               showTools ? "left-10" : "left-2"
             }`}
           >
@@ -1379,6 +1422,16 @@ function PriceChart({
                 )}
               </span>
             )}
+            {(indHover ?? indLatest)?.map((entry) => (
+              <span key={entry.id} className="flex gap-2 font-mono tabular-nums">
+                <span className="text-muted">{entry.name}</span>
+                {entry.lines.map((l) => (
+                  <span key={l.label} style={{ color: l.color }}>
+                    {l.label} {fmtIndVal(l.value)}
+                  </span>
+                ))}
+              </span>
+            ))}
           </div>
         )}
 

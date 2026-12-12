@@ -18,10 +18,23 @@ import {
   type SeriesMarker,
   type Time,
   type LogicalRange,
+  type MouseEventParams,
 } from "lightweight-charts";
+import {
+  Crosshair,
+  MousePointer2,
+  PenLine,
+  Ruler,
+  Spline,
+  StickyNote,
+  TrendingUp,
+  Type,
+  Undo2,
+  type LucideIcon,
+} from "lucide-react";
 import { fetchCandles, wsUrl, type AnalyzeResponse, type CandlesResponse } from "@/lib/api";
 import type { Market, Timeframe } from "@/lib/types";
-import { fmtTime } from "@/lib/format";
+import { fmtCompact, fmtPrice, fmtTime } from "@/lib/format";
 
 const TIMEFRAMES: Timeframe[] = ["1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "1D", "1W"];
 
@@ -108,7 +121,33 @@ interface Props {
   compare?: { market: Market; symbol: string } | null;
   /** full loaded candle range (unix seconds) — parents use it to seed replay */
   onCandlesLoaded?: (firstTime: number, lastTime: number) => void;
+  /** TV-style OHLC legend overlay on the plot area (top-left) */
+  showLegend?: boolean;
+  /** vertical drawing toolbar + drawing overlay (trend, text, measure, …) */
+  showTools?: boolean;
 }
+
+type Tool = "cursor" | "crosshair" | "trend" | "draw" | "text" | "measure" | "path" | "note";
+
+interface DrawPt {
+  time: number;
+  price: number;
+}
+
+type Drawing =
+  | { id: number; type: "trend" | "measure" | "path" | "draw"; points: DrawPt[] }
+  | { id: number; type: "text" | "note"; at: DrawPt; text: string };
+
+const DRAW_TOOLS: { key: Tool; icon: LucideIcon; label: string }[] = [
+  { key: "cursor", icon: MousePointer2, label: "Cursor" },
+  { key: "crosshair", icon: Crosshair, label: "Crosshair" },
+  { key: "trend", icon: TrendingUp, label: "Trend line" },
+  { key: "draw", icon: PenLine, label: "Draw" },
+  { key: "text", icon: Type, label: "Text" },
+  { key: "measure", icon: Ruler, label: "Measure" },
+  { key: "path", icon: Spline, label: "Path" },
+  { key: "note", icon: StickyNote, label: "Note" },
+];
 
 export interface ChartStatus {
   loading: boolean;
@@ -137,6 +176,8 @@ function PriceChart({
   replayTo = null,
   compare = null,
   onCandlesLoaded,
+  showLegend = false,
+  showTools = false,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -186,6 +227,28 @@ function PriceChart({
     registerApiRef.current = registerApi;
   }, [registerApi]);
 
+  // ---------------------------------------------- TV-style OHLC legend state
+  const [lastLegend, setLastLegend] = useState<LastCandle | null>(null);
+  const [hoverLegend, setHoverLegend] = useState<LastCandle | null>(null);
+  const legendAtRef = useRef(0);
+  const legendBufRef = useRef<LastCandle | null>(null);
+  const hoverTimeRef = useRef<number | null>(null);
+
+  // --------------------------------------------------- axis crosshair tags
+  const priceTagRef = useRef<HTMLDivElement>(null);
+  const timeTagRef = useRef<HTMLDivElement>(null);
+
+  // -------------------------------------------------------- drawing state
+  const [tool, setTool] = useState<Tool>("cursor");
+  const [drawings, setDrawings] = useState<Drawing[]>([]);
+  const [pending, setPending] = useState<DrawPt[]>([]);
+  const [hoverPt, setHoverPt] = useState<DrawPt | null>(null);
+  const [drawTick, setDrawTick] = useState(0);
+  const drawOverlayRef = useRef<HTMLDivElement>(null);
+  const nextDrawIdRef = useRef(1);
+  // chart handle as state (not a ref) so render-time drawing math is lint-clean
+  const [api, setApi] = useState<ApiHandle | null>(null);
+
   const [status, setStatus] = useState<ChartStatus>({
     loading: true,
     error: null,
@@ -201,6 +264,28 @@ function PriceChart({
   const publishLast = useCallback((c: LastCandle | null) => {
     lastCandleRef.current = c;
     onLastCandleRef.current?.(c);
+    // throttled legend refresh — WS ticks can be very frequent
+    const now = performance.now();
+    if (c && now - legendAtRef.current < 150) {
+      legendBufRef.current = c;
+      return;
+    }
+    legendAtRef.current = now;
+    legendBufRef.current = null;
+    setLastLegend(c);
+  }, []);
+
+  // flush the throttled legend buffer
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const buf = legendBufRef.current;
+      if (buf && performance.now() - legendAtRef.current >= 150) {
+        legendBufRef.current = null;
+        legendAtRef.current = performance.now();
+        setLastLegend(buf);
+      }
+    }, 150);
+    return () => window.clearInterval(id);
   }, []);
 
   const updateStatus = useCallback((patch: Partial<ChartStatus>) => {
@@ -232,8 +317,16 @@ function PriceChart({
         vertLine: { color: "#d4af37", width: 1, style: 3, labelBackgroundColor: "#d4af37" },
         horzLine: { color: "#d4af37", width: 1, style: 3, labelBackgroundColor: "#d4af37" },
       },
-      rightPriceScale: { borderColor: "#232326" },
-      timeScale: { borderColor: "#232326", timeVisible: true, secondsVisible: false },
+      rightPriceScale: {
+        borderColor: "#232326",
+        scaleMargins: { top: 0.08, bottom: 0.18 },
+      },
+      timeScale: {
+        borderColor: "#232326",
+        timeVisible: true,
+        secondsVisible: false,
+        rightOffset: 8,
+      },
       autoSize: true,
       handleScroll: true,
       handleScale: true,
@@ -261,9 +354,68 @@ function PriceChart({
     volumeSeriesRef.current = volumeSeries;
     markersRef.current = createSeriesMarkers(candleSeries, []);
     registerApiRef.current?.({ chart, series: candleSeries });
+    setApi({ chart, series: candleSeries });
+
+    // TV-style crosshair: axis price/time tags + OHLC legend follows the bar
+    const onCrossInfo = (param: MouseEventParams) => {
+      const priceTag = priceTagRef.current;
+      const timeTag = timeTagRef.current;
+      const pt = param.point;
+      if (priceTag && timeTag) {
+        if (!pt || param.time == null) {
+          priceTag.style.display = "none";
+          timeTag.style.display = "none";
+        } else {
+          const price = candleSeries.coordinateToPrice(pt.y);
+          if (price != null && pt.y >= 0 && pt.y <= el.clientHeight) {
+            priceTag.textContent = fmtPrice(price);
+            priceTag.style.top = `${Math.round(pt.y)}px`;
+            priceTag.style.display = "block";
+          } else {
+            priceTag.style.display = "none";
+          }
+          const x = chart.timeScale().timeToCoordinate(param.time);
+          if (x != null && x >= 0) {
+            timeTag.textContent = fmtTime(param.time as number);
+            timeTag.style.left = `${Math.round(x)}px`;
+            timeTag.style.display = "block";
+          } else {
+            timeTag.style.display = "none";
+          }
+        }
+      }
+      // OHLC legend follows the hovered bar (only on bar crossings)
+      const t = param.time != null ? (param.time as number) : null;
+      if (t == null) {
+        if (hoverTimeRef.current != null) {
+          hoverTimeRef.current = null;
+          setHoverLegend(null);
+        }
+        return;
+      }
+      if (hoverTimeRef.current === t) return;
+      hoverTimeRef.current = t;
+      const data = param.seriesData.get(candleSeries) as
+        | { open: number; high: number; low: number; close: number }
+        | undefined;
+      if (!data) return;
+      const vol = (param.seriesData.get(volumeSeries) as { value?: number } | undefined)
+        ?.value;
+      setHoverLegend({
+        time: t,
+        open: data.open,
+        high: data.high,
+        low: data.low,
+        close: data.close,
+        volume: vol,
+      });
+    };
+    chart.subscribeCrosshairMove(onCrossInfo);
 
     return () => {
+      chart.unsubscribeCrosshairMove(onCrossInfo);
       registerApiRef.current?.(null);
+      setApi(null);
       indSeriesRef.current.clear();
       chart.remove();
       chartRef.current = null;
@@ -657,6 +809,42 @@ function PriceChart({
     return () => ts.unsubscribeVisibleLogicalRangeChange(handler);
   }, []);
 
+  // ------------------------------------------- drawing: redraw on view change
+  useEffect(() => {
+    if (!showTools) return;
+    const chart = chartRef.current;
+    if (!chart) return;
+    const h = () => setDrawTick((t) => t + 1);
+    const ts = chart.timeScale();
+    ts.subscribeVisibleTimeRangeChange(h);
+    ts.subscribeVisibleLogicalRangeChange(h);
+    return () => {
+      ts.unsubscribeVisibleTimeRangeChange(h);
+      ts.unsubscribeVisibleLogicalRangeChange(h);
+    };
+  }, [showTools]);
+
+  // drawings only make sense for the current series
+  useEffect(() => {
+    setDrawings([]);
+    setPending([]);
+    setHoverPt(null);
+    setTool("cursor");
+  }, [symbol, timeframe]);
+
+  // Esc cancels an in-progress drawing
+  useEffect(() => {
+    if (!showTools || pending.length === 0) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (document.querySelector("[data-palette-overlay]")) return;
+      setPending([]);
+      setHoverPt(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [showTools, pending.length]);
+
   // ------------------------------------------------- grid / volume toggles
   useEffect(() => {
     chartRef.current?.applyOptions({
@@ -899,6 +1087,181 @@ function PriceChart({
 
   const age = status.lastUpdateMs ? nowMs - status.lastUpdateMs : null;
 
+  // ------------------------------------------------------- drawing helpers
+  const toXY = (p: DrawPt): { x: number; y: number } | null => {
+    if (!api) return null;
+    const x = api.chart.timeScale().timeToCoordinate(p.time as UTCTimestamp);
+    const y = api.series.priceToCoordinate(p.price);
+    if (x == null || y == null) return null;
+    return { x, y };
+  };
+
+  const fromPointer = (e: React.MouseEvent): DrawPt | null => {
+    const el = drawOverlayRef.current;
+    if (!el || !api) return null;
+    const rect = el.getBoundingClientRect();
+    const time = api.chart.timeScale().coordinateToTime(e.clientX - rect.left);
+    const price = api.series.coordinateToPrice(e.clientY - rect.top);
+    if (time == null || price == null) return null;
+    return { time: time as number, price };
+  };
+
+  const finishTwo = (points: DrawPt[], type: "trend" | "measure") => {
+    if (points.length < 2) return;
+    setDrawings((d) => [...d, { id: nextDrawIdRef.current++, type, points }]);
+    setPending([]);
+  };
+
+  const onOverlayClick = (e: React.MouseEvent) => {
+    const pt = fromPointer(e);
+    if (!pt) return;
+    if (tool === "text" || tool === "note") {
+      const text = window.prompt(tool === "text" ? "Label text" : "Note text");
+      if (text) {
+        setDrawings((d) => [
+          ...d,
+          { id: nextDrawIdRef.current++, type: tool, at: pt, text },
+        ]);
+      }
+      setTool("cursor");
+      return;
+    }
+    if (tool === "trend" || tool === "measure") {
+      const next = [...pending, pt];
+      if (next.length >= 2) finishTwo(next, tool);
+      else setPending(next);
+      return;
+    }
+    if (tool === "path" || tool === "draw") {
+      const next = [...pending, pt];
+      setPending(next);
+      // click near the first point closes the shape
+      if (next.length >= 3) {
+        const a = toXY(next[0]);
+        const b = toXY(pt);
+        if (a && b && Math.hypot(a.x - b.x, a.y - b.y) < 12) {
+          setDrawings((d) => [
+            ...d,
+            { id: nextDrawIdRef.current++, type: tool, points: next },
+          ]);
+          setPending([]);
+        }
+      }
+    }
+  };
+
+  const onOverlayDown = (e: React.MouseEvent) => {
+    if (tool !== "draw") return;
+    const pt = fromPointer(e);
+    if (!pt) return;
+    setPending([pt]);
+  };
+
+  const onOverlayMove = (e: React.MouseEvent) => {
+    if (tool !== "draw" && tool !== "path" && pending.length === 0) return;
+    const pt = fromPointer(e);
+    if (!pt) return;
+    setHoverPt(pt);
+    if (tool === "draw" && pending.length > 0) {
+      const lastPt = pending[pending.length - 1];
+      if (lastPt && lastPt.time !== pt.time) setPending((p) => [...p, pt]);
+    }
+  };
+
+  const onOverlayUp = () => {
+    if (tool !== "draw" || pending.length < 2) return;
+    setDrawings((d) => [
+      ...d,
+      { id: nextDrawIdRef.current++, type: "draw", points: pending },
+    ]);
+    setPending([]);
+  };
+
+  const drawingActive = tool !== "cursor" && tool !== "crosshair";
+
+  const renderPoly = (pts: DrawPt[], color: string, dashed = false) => {
+    const coords = pts.map(toXY).filter((c): c is { x: number; y: number } => c !== null);
+    if (coords.length < 2) return null;
+    const d = coords.map((c, i) => `${i === 0 ? "M" : "L"}${c.x},${c.y}`).join(" ");
+    return (
+      <path
+        d={d}
+        fill="none"
+        stroke={color}
+        strokeWidth={1.5}
+        strokeDasharray={dashed ? "6 4" : undefined}
+        vectorEffect="non-scaling-stroke"
+      />
+    );
+  };
+
+  const renderDrawing = (dr: Drawing) => {
+    if (dr.type === "text" || dr.type === "note") {
+      const xy = toXY(dr.at);
+      if (!xy) return null;
+      if (dr.type === "text") {
+        return (
+          <text
+            key={dr.id}
+            x={xy.x}
+            y={xy.y}
+            fill="#e8e8ec"
+            fontSize={11}
+            fontFamily="var(--font-geist-sans), system-ui"
+          >
+            {dr.text}
+          </text>
+        );
+      }
+      return (
+        <g key={dr.id}>
+          <rect
+            x={xy.x}
+            y={xy.y - 36}
+            width={140}
+            height={36}
+            rx={4}
+            fill="rgba(212,175,55,0.15)"
+            stroke="#d4af37"
+            strokeWidth={1}
+          />
+          <text x={xy.x + 6} y={xy.y - 14} fill="#e8e8ec" fontSize={10}>
+            {dr.text.slice(0, 28)}
+          </text>
+        </g>
+      );
+    }
+    if (dr.type === "measure") {
+      if (dr.points.length < 2) return null;
+      const a = dr.points[0];
+      const b = dr.points[1];
+      if (!a || !b) return null;
+      const xy = toXY(a);
+      const pct = a.price ? ((b.price - a.price) / a.price) * 100 : 0;
+      const bars = Math.max(1, Math.round(Math.abs(b.time - a.time)));
+      return (
+        <g key={dr.id}>
+          {renderPoly(dr.points, "#d4af37", true)}
+          {xy && (
+            <text x={xy.x + 8} y={xy.y - 8} fill="#d4af37" fontSize={11} fontWeight={600}>
+              {pct >= 0 ? "+" : ""}
+              {pct.toFixed(2)}% · {bars}
+            </text>
+          )}
+        </g>
+      );
+    }
+    const color = dr.type === "trend" ? "#2196f3" : "rgba(212,175,55,0.9)";
+    if (!("points" in dr)) return null;
+    return <g key={dr.id}>{renderPoly(dr.points, color)}</g>;
+  };
+
+  const previewPts = hoverPt ? [...pending, hoverPt] : pending;
+  const legendBar = hoverLegend ?? lastLegend;
+  const legendChange = legendBar && legendBar.open ? legendBar.close - legendBar.open : 0;
+  const legendPct = legendBar && legendBar.open ? (legendChange / legendBar.open) * 100 : 0;
+  const legendUp = legendChange >= 0;
+
   return (
     <div className="flex h-full min-h-0 flex-col rounded-lg border border-border bg-panel">
       {/* header */}
@@ -985,13 +1348,133 @@ function PriceChart({
       {/* chart */}
       <div className="relative min-h-0 flex-1">
         <div ref={containerRef} className="absolute inset-0" />
+
+        {/* TV-style OHLC legend */}
+        {showLegend && (
+          <div
+            className={`pointer-events-none absolute top-1.5 z-10 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] ${
+              showTools ? "left-10" : "left-2"
+            }`}
+          >
+            {hideHeader && (
+              <span className="font-medium text-text">
+                {symbol}{" "}
+                <span className="text-muted">
+                  {market} · {timeframe}
+                </span>
+              </span>
+            )}
+            {legendBar && (
+              <span className="flex gap-2 font-mono tabular-nums text-muted">
+                <span>O {fmtPrice(legendBar.open)}</span>
+                <span>H {fmtPrice(legendBar.high)}</span>
+                <span>L {fmtPrice(legendBar.low)}</span>
+                <span className={legendUp ? "text-bull" : "text-bear"}>
+                  C {fmtPrice(legendBar.close)} {legendUp ? "+" : "−"}
+                  {fmtPrice(Math.abs(legendChange))} ({legendUp ? "+" : "−"}
+                  {Math.abs(legendPct).toFixed(2)}%)
+                </span>
+                {legendBar.volume != null && (
+                  <span>Vol {fmtCompact(legendBar.volume)}</span>
+                )}
+              </span>
+            )}
+          </div>
+        )}
+
+        {/* crosshair axis tags (TradingView-style price + time labels) */}
+        <div
+          ref={priceTagRef}
+          style={{ display: "none" }}
+          className="pointer-events-none absolute right-0 top-0 z-10 -translate-y-1/2 rounded-l bg-gold px-1 py-0.5 font-mono text-[10px] font-semibold text-black"
+        />
+        <div
+          ref={timeTagRef}
+          style={{ display: "none" }}
+          className="pointer-events-none absolute bottom-0 left-0 z-10 -translate-x-1/2 rounded-t bg-gold px-1 py-0.5 font-mono text-[10px] font-semibold text-black"
+        />
+
+        {/* drawing toolbar */}
+        {showTools && (
+          <div className="absolute left-2 top-2 z-20 flex flex-col gap-0.5 rounded-lg border border-border bg-panel/90 p-1 backdrop-blur">
+            {DRAW_TOOLS.map(({ key, icon: Icon, label }) => (
+              <button
+                key={key}
+                type="button"
+                title={label}
+                onClick={() => {
+                  setTool(key);
+                  setPending([]);
+                  setHoverPt(null);
+                }}
+                className={`rounded p-1.5 transition-colors ${
+                  tool === key
+                    ? "bg-gold/20 text-gold"
+                    : "text-muted/80 hover:bg-panel-2 hover:text-text"
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" strokeWidth={1.75} />
+              </button>
+            ))}
+            <button
+              type="button"
+              title="Undo"
+              disabled={drawings.length === 0 && pending.length === 0}
+              onClick={() => {
+                if (pending.length > 0) {
+                  setPending([]);
+                  setHoverPt(null);
+                } else {
+                  setDrawings((d) => d.slice(0, -1));
+                }
+              }}
+              className="rounded p-1.5 text-muted/80 transition-colors hover:bg-panel-2 hover:text-text disabled:opacity-30"
+            >
+              <Undo2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+            </button>
+          </div>
+        )}
+
+        {/* drawings */}
+        {showTools && (
+          <svg
+            key={drawTick}
+            className="pointer-events-none absolute inset-0 z-[5] h-full w-full"
+            aria-hidden
+          >
+            {drawings.map(renderDrawing)}
+            {previewPts.length >= 1 && hoverPt && renderPoly(previewPts, "#d4af37", true)}
+          </svg>
+        )}
+        {showTools && drawingActive && (
+          <div
+            ref={drawOverlayRef}
+            className="absolute inset-0 z-[6]"
+            style={{ cursor: "crosshair" }}
+            onClick={onOverlayClick}
+            onMouseMove={onOverlayMove}
+            onMouseDown={onOverlayDown}
+            onMouseUp={onOverlayUp}
+            onMouseLeave={() => {
+              setHoverPt(null);
+              if (tool === "draw" && pending.length >= 2) {
+                setDrawings((d) => [
+                  ...d,
+                  { id: nextDrawIdRef.current++, type: "draw", points: pending },
+                ]);
+                setPending([]);
+              }
+            }}
+          />
+        )}
+
         {status.loading && (
           <div className="absolute inset-0 flex items-center justify-center bg-panel/70 text-sm text-muted">
             Loading {symbol} · {timeframe}…
           </div>
         )}
         {!status.loading && historyLoading && (
-          <div className="pointer-events-none absolute left-2 top-2 rounded border border-border bg-panel/90 px-2 py-1 text-[10px] text-muted">
+          <div className="pointer-events-none absolute right-2 top-2 z-10 rounded border border-border bg-panel/90 px-2 py-1 text-[10px] text-muted">
             Loading history…
           </div>
         )}

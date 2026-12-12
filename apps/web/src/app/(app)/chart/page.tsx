@@ -22,8 +22,7 @@ import {
 } from "@/lib/api";
 import type { Market, Timeframe } from "@/lib/types";
 import { fmtTime } from "@/lib/format";
-import type { LogicalRange, MouseEventParams, Time } from "lightweight-charts";
-
+import type { MouseEventParams, Time } from "lightweight-charts";
 type Slot = { market: Market; symbol: string };
 
 type ReplayState = {
@@ -369,31 +368,6 @@ function ChartInner() {
     if (hs.length < 2) return;
     const offs: (() => void)[] = [];
     for (const h of hs) {
-      const onRange = (lr: LogicalRange | null) => {
-        if (!lr || syncingRef.current) return;
-        syncingRef.current = true;
-        try {
-          for (const o of hs) {
-            if (o === h) continue;
-            try {
-              o.chart.timeScale().setVisibleLogicalRange(lr);
-            } catch {
-              /* chart tearing down */
-            }
-          }
-        } finally {
-          syncingRef.current = false;
-        }
-      };
-      h.chart.timeScale().subscribeVisibleLogicalRangeChange(onRange);
-      offs.push(() => {
-        try {
-          h.chart.timeScale().unsubscribeVisibleLogicalRangeChange(onRange);
-        } catch {
-          /* chart gone */
-        }
-      });
-
       const onCross = (param: MouseEventParams) => {
         if (syncingRef.current) return;
         const t = param.time;
@@ -502,13 +476,13 @@ function ChartInner() {
 
   const gridCls =
     layout === 1
-      ? "h-[46vh] min-h-[320px] shrink-0 lg:h-[52vh]"
+      ? "flex min-h-[320px] flex-1 flex-col"
       : layout === 2
-        ? "grid h-[64vh] min-h-[400px] shrink-0 grid-cols-1 gap-2 lg:grid-cols-2"
-        : "grid h-[70vh] min-h-[440px] shrink-0 grid-cols-1 gap-2 sm:grid-cols-2";
+        ? "grid min-h-[360px] flex-1 grid-cols-1 gap-2 lg:grid-cols-2"
+        : "grid min-h-[420px] flex-1 grid-cols-1 gap-2 sm:grid-cols-2";
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3 p-3 lg:flex-row">
+    <div className="flex h-full min-h-0 flex-col gap-3 overflow-y-auto p-3 lg:flex-row">
       {/* watchlist */}
       <div className="w-full shrink-0 lg:w-72 lg:min-w-0">
         <div className="h-64 lg:h-full">
@@ -626,7 +600,7 @@ function ChartInner() {
 
           <span className="ml-auto hidden text-[11px] text-muted sm:block">
             {layout > 1
-              ? "synced crosshairs & scroll · click a pane to target it"
+              ? "crosshairs synced · click a pane to target it"
               : "[ ] timeframe · Shift+1/2/4 layout"}
           </span>
         </div>
@@ -636,10 +610,8 @@ function ChartInner() {
             <div
               key={i}
               onClick={() => setActiveSlot(i)}
-              className={`relative h-full min-h-0 rounded-lg border transition-colors ${
-                activeIdx === i
-                  ? "border-gold/60 shadow-[0_0_0_1px_rgba(212,175,55,0.15)]"
-                  : "border-border/40 hover:border-border"
+              className={`relative h-full min-h-0 rounded-lg transition-shadow ${
+                activeIdx === i ? "ring-1 ring-gold/60" : ""
               }`}
             >
               {s && s.symbol ? (
@@ -655,16 +627,13 @@ function ChartInner() {
                   compare={i === activeIdx ? compareTarget : null}
                   onCandlesLoaded={i === activeIdx ? handleCandlesLoaded : undefined}
                   registerApi={regFns[i]}
+                  showLegend
+                  showTools={i === activeIdx}
                 />
               ) : (
                 <div className="flex h-full items-center justify-center rounded-lg border border-dashed border-border bg-panel px-4 text-center text-sm text-muted">
                   Pick an instrument from the watchlist for this pane
                 </div>
-              )}
-              {layout > 1 && s && s.symbol && (
-                <span className="pointer-events-none absolute left-2 top-2 rounded border border-border bg-panel/90 px-1.5 py-0.5 text-[10px] font-medium">
-                  {s.symbol} <span className="text-muted">{s.market}</span>
-                </span>
               )}
             </div>
           ))}
@@ -676,7 +645,7 @@ function ChartInner() {
           </div>
         )}
 
-        <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="max-h-[26vh] shrink-0 overflow-y-auto">
           {analysis ? (
             <SignalCard analysis={analysis} />
           ) : (

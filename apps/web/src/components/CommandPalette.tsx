@@ -159,10 +159,8 @@ export function CommandPalette() {
         return;
       }
       if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
-      if (e.key === "/") {
-        e.preventDefault();
-        show("search");
-      } else if (e.key === "?") {
+      // bare "/" is owned by the chart page's symbol search — keep only "?"
+      if (e.key === "?") {
         e.preventDefault();
         show("shortcuts");
       }

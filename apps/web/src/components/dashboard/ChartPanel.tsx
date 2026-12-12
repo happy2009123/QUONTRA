@@ -643,9 +643,9 @@ function ChartPanelBase({
       </div>
 
       {/* chart body */}
-      <div className="relative flex min-h-0 flex-1">
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {/* drawing toolbar */}
-        <div className="absolute left-2 top-2 z-10 flex flex-col gap-0.5 rounded-lg border border-border bg-panel/90 p-1 backdrop-blur">
+        <div className="absolute left-2 top-2 z-10 flex max-h-[calc(100%-1rem)] flex-col gap-0.5 overflow-y-auto rounded-lg border border-border bg-panel/90 p-1 backdrop-blur">
           {TOOLS.map(({ key, icon: Icon, label }) => (
             <button
               key={key}

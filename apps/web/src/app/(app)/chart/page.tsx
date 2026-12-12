@@ -991,7 +991,7 @@ function ChartInner() {
             <div
               key={i}
               onClick={() => setActiveSlot(i)}
-              className={`relative h-full min-h-0 rounded-lg transition-shadow ${
+              className={`relative h-full min-h-0 overflow-hidden rounded-lg transition-shadow ${
                 activeIdx === i ? "ring-1 ring-gold/60" : ""
               }`}
             >

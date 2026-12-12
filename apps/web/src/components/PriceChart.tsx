@@ -713,7 +713,13 @@ function PriceChart({
           const x = chart.timeScale().timeToCoordinate(param.time);
           if (x != null && x >= 0) {
             timeTag.textContent = fmtTime(param.time as number);
-            timeTag.style.left = `${Math.round(x)}px`;
+            // clamp so the tag never escapes the plot into a neighbor pane
+            const half = timeTag.offsetWidth / 2 || 52;
+            const clamped = Math.max(
+              half,
+              Math.min(x, Math.max(half, el.clientWidth - half)),
+            );
+            timeTag.style.left = `${Math.round(clamped)}px`;
             timeTag.style.display = "block";
           } else {
             timeTag.style.display = "none";
@@ -2557,7 +2563,7 @@ function PriceChart({
           ))}
         </div>
 
-        <div className="ml-auto flex items-center gap-2 text-[11px]">
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-2 text-[11px]">
           {status.wsConnected ? (
             <span className="flex items-center gap-1 text-bull">
               <span className="live-dot inline-block h-1.5 w-1.5 rounded-full bg-bull" />
@@ -2604,14 +2610,14 @@ function PriceChart({
       )}
 
       {/* chart */}
-      <div className="relative min-h-0 flex-1">
+      <div className="relative min-h-0 flex-1 overflow-hidden">
         <div ref={containerRef} className="absolute inset-0" />
 
         {/* TV-style OHLC + indicator legend */}
         {showLegend && (
           <div
-            className={`pointer-events-none absolute top-1.5 z-10 flex flex-col gap-0.5 text-[11px] ${
-              showTools ? "left-10" : "left-2"
+            className={`pointer-events-none absolute top-1.5 z-10 flex max-h-[calc(100%-0.75rem)] flex-col gap-0.5 overflow-hidden pr-14 text-[11px] ${
+              showTools ? "left-12" : "left-2"
             }`}
           >
             {hideHeader && (
@@ -2621,6 +2627,9 @@ function PriceChart({
                   {market} · {timeframe}
                 </span>
               </span>
+            )}
+            {historyLoading && (
+              <span className="text-gold">Loading history…</span>
             )}
             {legendBar && (
               <span className="flex gap-2 font-mono tabular-nums text-muted">
@@ -2755,7 +2764,7 @@ function PriceChart({
 
         {/* object tree (drawing list) */}
         {showTools && treeOpen && (
-          <div className="absolute left-11 top-2 z-20 flex max-h-[calc(100%-1rem)] w-60 flex-col overflow-y-auto rounded-lg border border-border bg-panel/95 p-2 shadow-xl backdrop-blur">
+          <div className="absolute right-2 top-2 z-20 flex max-h-[calc(100%-1rem)] w-60 flex-col overflow-y-auto rounded-lg border border-border bg-panel/95 p-2 shadow-xl backdrop-blur">
             <div className="mb-1 flex items-center justify-between">
               <span className="text-[11px] font-semibold text-text">
                 Drawings ({drawings.length})
@@ -2847,6 +2856,7 @@ function PriceChart({
               if (y == null) return null;
               const up = a.condition === "above";
               const c = up ? "#16c784" : "#ea3943";
+              const chipX = Math.max(4, (box.w || 120) - 108);
               return (
                 <g key={a.id}>
                   <line
@@ -2860,9 +2870,9 @@ function PriceChart({
                     opacity={0.85}
                     vectorEffect="non-scaling-stroke"
                   />
-                  <rect x={4} y={y - 8} width={104} height={16} rx={2} fill={c} />
+                  <rect x={chipX} y={y - 8} width={104} height={16} rx={2} fill={c} />
                   <text
-                    x={8}
+                    x={chipX + 4}
                     y={y + 4}
                     fill="#050505"
                     fontSize={10}
@@ -2971,13 +2981,8 @@ function PriceChart({
         )}
 
         {status.loading && (
-          <div className="absolute inset-0 flex items-center justify-center bg-panel/70 text-sm text-muted">
+          <div className="absolute inset-0 z-30 flex items-center justify-center bg-panel/70 text-sm text-muted">
             Loading {symbol} · {timeframe}…
-          </div>
-        )}
-        {!status.loading && historyLoading && (
-          <div className="pointer-events-none absolute right-2 top-2 z-10 rounded border border-border bg-panel/90 px-2 py-1 text-[10px] text-muted">
-            Loading history…
           </div>
         )}
       </div>

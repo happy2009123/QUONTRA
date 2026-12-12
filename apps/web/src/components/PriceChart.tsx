@@ -271,6 +271,10 @@ interface Props {
   /** magnet mode (snap to candle OHLC) — controlled when provided */
   magnet?: boolean;
   onMagnetChange?: (v: boolean) => void;
+  /** active alerts for this symbol → rendered as dashed price lines */
+  alerts?: { id: string; price: number; condition: "above" | "below" }[];
+  /** right-click "create alert" handler — enables the chart context menu */
+  onRequestAlert?: (price: number, condition: "above" | "below") => void;
 }
 
 export type Tool =
@@ -410,6 +414,8 @@ function PriceChart({
   onDrawingsChange,
   magnet,
   onMagnetChange,
+  alerts,
+  onRequestAlert,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -501,6 +507,11 @@ function PriceChart({
   const [treeOpen, setTreeOpen] = useState(false);
   const [magnetLocal, setMagnetLocal] = useState(false);
   const [box, setBox] = useState({ w: 0, h: 0 });
+  const [ctxMenu, setCtxMenu] = useState<{
+    x: number;
+    y: number;
+    price: number;
+  } | null>(null);
   const drawOverlayRef = useRef<HTMLDivElement>(null);
   const nextDrawIdRef = useRef(1);
   const histRef = useRef<Drawing[][]>([]);
@@ -1332,6 +1343,24 @@ function PriceChart({
     return () => ro.disconnect();
   }, [showTools]);
 
+  // close the alert context menu on outside click / Esc
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const close = (e: MouseEvent) => {
+      if ((e.target as HTMLElement).closest("[data-ctx-menu]")) return;
+      setCtxMenu(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setCtxMenu(null);
+    };
+    window.addEventListener("mousedown", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [ctxMenu]);
+
   // ------------------------------------------------- grid / volume toggles
   useEffect(() => {
     chartRef.current?.applyOptions({
@@ -1831,6 +1860,19 @@ function PriceChart({
   };
 
   const drawingActive = tool !== "cursor" && tool !== "crosshair";
+
+  /** right-click → alert context menu at the cursor price */
+  const onCtxMenu = (e: React.MouseEvent) => {
+    if (!onRequestAlert) return;
+    const pt = fromMouseEvent(e);
+    if (!pt) return;
+    e.preventDefault();
+    setCtxMenu({
+      x: Math.max(4, Math.min(e.clientX, window.innerWidth - 230)),
+      y: Math.max(4, Math.min(e.clientY, window.innerHeight - 150)),
+      price: pt.price,
+    });
+  };
 
   const onOverlayClick = (e: React.MouseEvent) => {
     if (!drawingActive) return;
@@ -2476,7 +2518,10 @@ function PriceChart({
       : null;
 
   return (
-    <div className="flex h-full min-h-0 flex-col rounded-lg border border-border bg-panel">
+    <div
+      className="flex h-full min-h-0 flex-col rounded-lg border border-border bg-panel"
+      onContextMenu={onRequestAlert ? onCtxMenu : undefined}
+    >
       {/* header */}
       {!hideHeader && (
       <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
@@ -2797,6 +2842,38 @@ function PriceChart({
             className="pointer-events-none absolute inset-0 z-[5] h-full w-full"
             aria-hidden
           >
+            {alerts?.map((a) => {
+              const y = api ? api.series.priceToCoordinate(a.price) : null;
+              if (y == null) return null;
+              const up = a.condition === "above";
+              const c = up ? "#16c784" : "#ea3943";
+              return (
+                <g key={a.id}>
+                  <line
+                    x1={0}
+                    y1={y}
+                    x2={box.w || 1}
+                    y2={y}
+                    stroke={c}
+                    strokeWidth={1}
+                    strokeDasharray="8 4"
+                    opacity={0.85}
+                    vectorEffect="non-scaling-stroke"
+                  />
+                  <rect x={4} y={y - 8} width={104} height={16} rx={2} fill={c} />
+                  <text
+                    x={8}
+                    y={y + 4}
+                    fill="#050505"
+                    fontSize={10}
+                    fontWeight={700}
+                    fontFamily="var(--font-geist-mono), monospace"
+                  >
+                    {up ? "▲" : "▼"} {fmtPrice(a.price)}
+                  </text>
+                </g>
+              );
+            })}
             {drawings.map(renderDrawing)}
             {selDrawing && !selDrawing.hidden && (
               <g>
@@ -2846,6 +2923,51 @@ function PriceChart({
                 : undefined
             }
           />
+        )}
+
+        {/* alert context menu (right-click on the chart) */}
+        {ctxMenu && (
+          <div
+            data-ctx-menu
+            className="fixed z-50 w-52 rounded-lg border border-border bg-panel p-1 shadow-2xl"
+            style={{ left: ctxMenu.x, top: ctxMenu.y }}
+          >
+            <div className="px-2 py-1 text-[10px] font-semibold uppercase text-muted">
+              Alert · {fmtPrice(ctxMenu.price)}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                onRequestAlert?.(ctxMenu.price, "above");
+                setCtxMenu(null);
+              }}
+              className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-xs text-text hover:bg-panel-2"
+            >
+              <span className="h-2 w-2 rounded-full bg-bull" />
+              Alert when price is above
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onRequestAlert?.(ctxMenu.price, "below");
+                setCtxMenu(null);
+              }}
+              className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-xs text-text hover:bg-panel-2"
+            >
+              <span className="h-2 w-2 rounded-full bg-bear" />
+              Alert when price is below
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void navigator.clipboard?.writeText(String(ctxMenu.price));
+                setCtxMenu(null);
+              }}
+              className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-xs text-muted hover:bg-panel-2 hover:text-text"
+            >
+              Copy price
+            </button>
+          </div>
         )}
 
         {status.loading && (

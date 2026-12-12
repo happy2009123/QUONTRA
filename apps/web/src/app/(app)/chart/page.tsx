@@ -17,16 +17,19 @@ import IndicatorDialog from "@/components/IndicatorDialog";
 import { useToast } from "@/components/Toast";
 import { Button, StatusDot, inputCls } from "@/components/ui";
 import {
+  createAlert,
+  fetchAlerts,
   fetchInstrumentsCached,
   fetchMonitors,
   runAnalysis,
   startMonitor,
   stopMonitor,
+  type Alert,
   type AnalyzeResponse,
 } from "@/lib/api";
-import type { Market, Timeframe } from "@/lib/types";
+import type { Instrument, Market, Timeframe } from "@/lib/types";
 import type { IndicatorInst } from "@/lib/indicators";
-import { fmtTime } from "@/lib/format";
+import { fmtPrice, fmtTime } from "@/lib/format";
 import type { MouseEventParams, Time } from "lightweight-charts";
 type Slot = { market: Market; symbol: string };
 
@@ -120,6 +123,11 @@ function ChartInner() {
   const [gearOpen, setGearOpen] = useState(false);
   const [magnet, setMagnet] = useState(false);
   const [drawingsByPane, setDrawingsByPane] = useState<Drawing[][]>([]);
+  const [alerts, setAlerts] = useState<Alert[]>([]);
+  const [symQuery, setSymQuery] = useState("");
+  const [symResults, setSymResults] = useState<Instrument[]>([]);
+  const [symOpen, setSymOpen] = useState(false);
+  const searchRef = useRef<HTMLInputElement>(null);
 
   const activeIdx = Math.min(activeSlot, layout - 1, slots.length - 1);
   const market = slots[activeIdx].market;
@@ -265,6 +273,88 @@ function ChartInner() {
     () =>
       [0, 1, 2, 3].map((i) => (d: Drawing[]) => handleDrawings(i, d)),
     [handleDrawings],
+  );
+
+  // ------------------------------------------------------- alerts (chart lines)
+  const loadAlerts = useCallback(async () => {
+    try {
+      const r = await fetchAlerts();
+      setAlerts(r.alerts);
+    } catch {
+      /* unauthenticated or offline — lines simply stay hidden */
+    }
+  }, []);
+  useEffect(() => {
+    void loadAlerts();
+    const t = window.setInterval(() => void loadAlerts(), 60_000);
+    return () => window.clearInterval(t);
+  }, [loadAlerts]);
+
+  const chartAlerts = useMemo(
+    () =>
+      alerts
+        .filter(
+          (a) =>
+            a.market === market && a.symbol === symbol && a.status === "active",
+        )
+        .map((a) => ({ id: a.id, price: a.price, condition: a.condition })),
+    [alerts, market, symbol],
+  );
+
+  const handleRequestAlert = useCallback(
+    async (price: number, condition: "above" | "below") => {
+      try {
+        await createAlert({ market, symbol, condition, price });
+        toast.success(`Alert set: ${symbol} ${condition} ${fmtPrice(price)}`);
+        void loadAlerts();
+      } catch (e) {
+        toast.error(e instanceof Error ? e.message : "Could not create alert");
+      }
+    },
+    [market, symbol, toast, loadAlerts],
+  );
+
+  // ------------------------------------------------------ symbol search (/)
+  useEffect(() => {
+    const q = symQuery.trim().toLowerCase();
+    if (!q) {
+      setSymResults([]);
+      return;
+    }
+    let alive = true;
+    const t = window.setTimeout(() => {
+      void fetchInstrumentsCached(market)
+        .then((r) => {
+          if (!alive) return;
+          setSymResults(
+            r.instruments.filter(
+              (i) =>
+                i.symbol.toLowerCase().includes(q) ||
+                i.display.toLowerCase().includes(q),
+            ),
+          );
+        })
+        .catch(() => {
+          if (alive) setSymResults([]);
+        });
+    }, 150);
+    return () => {
+      alive = false;
+      window.clearTimeout(t);
+    };
+  }, [symQuery, market]);
+
+  const pickSymbol = useCallback(
+    (ins: Instrument) => {
+      setSlots((prev) => {
+        const next = [...prev];
+        next[activeIdx] = { market: ins.market, symbol: ins.symbol };
+        return next;
+      });
+      setSymQuery("");
+      setSymOpen(false);
+    },
+    [activeIdx],
   );
 
   const compareTarget = useMemo(
@@ -562,6 +652,7 @@ function ChartInner() {
     stepReplay,
     changeLayout,
     exitReplay,
+    analyze,
   });
   useEffect(() => {
     keyCtxRef.current = {
@@ -571,6 +662,7 @@ function ChartInner() {
       stepReplay,
       changeLayout,
       exitReplay,
+      analyze,
     };
   });
 
@@ -615,6 +707,16 @@ function ChartInner() {
         ctx.changeLayout(2);
       } else if (e.shiftKey && (e.key === "4" || e.key === "$")) {
         ctx.changeLayout(4);
+      } else if (e.key === "/") {
+        e.preventDefault();
+        searchRef.current?.focus();
+        setSymOpen(true);
+      } else if (e.key === "a" || e.key === "A") {
+        void ctx.analyze();
+      } else if (e.key === "m" || e.key === "M") {
+        setMagnet((v) => !v);
+      } else if (e.key === "g" || e.key === "G") {
+        setShowGrid((v) => !v);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -644,8 +746,56 @@ function ChartInner() {
 
       {/* chart + signal column */}
       <div className="flex min-w-0 flex-1 flex-col gap-3">
-        {/* toolbar: layout · compare · replay */}
+        {/* toolbar: search · layout · compare · replay */}
         <div className="flex flex-wrap items-center gap-2">
+          <div className="relative">
+            <input
+              ref={searchRef}
+              value={symQuery}
+              onChange={(e) => {
+                setSymQuery(e.target.value);
+                setSymOpen(true);
+              }}
+              onFocus={() => setSymOpen(true)}
+              onBlur={() => window.setTimeout(() => setSymOpen(false), 150)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && symResults[0]) {
+                  e.preventDefault();
+                  pickSymbol(symResults[0]);
+                } else if (e.key === "Escape") {
+                  setSymOpen(false);
+                  setSymQuery("");
+                }
+              }}
+              placeholder="Search symbol…  /"
+              className={`${inputCls} w-44 py-1.5 text-xs`}
+              title="Symbol search (/)"
+            />
+            {symOpen && symQuery.trim() !== "" && (
+              <div className="absolute left-0 top-full z-40 mt-1 max-h-64 w-64 overflow-y-auto rounded-lg border border-border bg-panel shadow-xl">
+                {symResults.length === 0 && (
+                  <div className="px-2 py-2 text-[11px] text-muted">
+                    No matches in {market}
+                  </div>
+                )}
+                {symResults.slice(0, 12).map((ins) => (
+                  <button
+                    key={`${ins.market}:${ins.symbol}`}
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => pickSymbol(ins)}
+                    className="flex w-full items-center justify-between px-2 py-1.5 text-left text-xs hover:bg-panel-2"
+                  >
+                    <span className="text-text">{ins.symbol}</span>
+                    <span className="text-[10px] uppercase text-muted">
+                      {ins.market}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
           <div className="flex rounded-lg border border-border bg-panel p-1">
             {([1, 2, 4] as const).map((n) => (
               <button
@@ -832,7 +982,7 @@ function ChartInner() {
           <span className="ml-auto hidden text-[11px] text-muted sm:block">
             {layout > 1
               ? "crosshairs synced · click a pane to target it"
-              : "[ ] timeframe · Shift+1/2/4 layout"}
+              : "[ ] timeframe · Shift+1/2/4 · / search · a analyze · m magnet"}
           </span>
         </div>
 
@@ -863,6 +1013,8 @@ function ChartInner() {
                   onDrawingsChange={drawCallbacks[i]}
                   magnet={magnet}
                   onMagnetChange={setMagnet}
+                  alerts={i === activeIdx ? chartAlerts : undefined}
+                  onRequestAlert={i === activeIdx ? handleRequestAlert : undefined}
                   chartType={chartType}
                   scaleMode={scaleMode}
                   autoscale={autoscale}

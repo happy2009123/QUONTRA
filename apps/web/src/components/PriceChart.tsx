@@ -313,6 +313,7 @@ export interface Drawing {
   points: DrawPt[];
   text?: string;
   color?: string;
+  width?: number;
   hidden?: boolean;
 }
 
@@ -375,6 +376,10 @@ const TOOL_ORDER: Tool[] = [
   "measure",
   "daterange",
 ];
+
+/** swatches + widths offered by the selected-drawing style bar */
+const STYLE_COLORS = ["#d4af37", "#16c784", "#ea3943", "#2196f3", "#e8e8ec"];
+const STYLE_WIDTHS = [1, 2, 3];
 
 export interface ChartStatus {
   loading: boolean;
@@ -565,6 +570,16 @@ function PriceChart({
     setSelId(null);
     setHistLen(histRef.current.length);
     setRedoLen(r.length);
+  };
+
+  const updateDrawing = (id: number, patch: Partial<Drawing>) => {
+    pushHistory(drawingsRef.current);
+    setDrawings((list) => list.map((x) => (x.id === id ? { ...x, ...patch } : x)));
+  };
+  const deleteDrawing = (id: number) => {
+    pushHistory(drawingsRef.current);
+    setDrawings((list) => list.filter((x) => x.id !== id));
+    if (selId === id) setSelId(null);
   };
 
   const [status, setStatus] = useState<ChartStatus>({
@@ -1770,24 +1785,66 @@ function PriceChart({
         for (let i = 0; i < xys.length; i++) {
           if (segsBetween(i, (i + 1) % xys.length) <= 6) return true;
         }
+        if (pts.length >= 2) {
+          const xs = pts.map((c) => c.x);
+          const ys = pts.map((c) => c.y);
+          const x0 = Math.min(...xs);
+          const x1 = Math.max(...xs);
+          const y0 = Math.min(...ys);
+          const y1 = Math.max(...ys);
+          if (x >= x0 && x <= x1 && y >= y0 && y <= y1) return true;
+        }
         return false;
       }
       case "triangle": {
         for (let i = 0; i < 3; i++) if (segsBetween(i, (i + 1) % 3) <= 6) return true;
+        if (pts.length >= 3) {
+          // ray-casting point-in-polygon (3 vertices)
+          let inside = false;
+          for (let i = 0, j = 2; i < 3; j = i++) {
+            const xi = pts[i].x;
+            const yi = pts[i].y;
+            const xj = pts[j].x;
+            const yj = pts[j].y;
+            if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) {
+              inside = !inside;
+            }
+          }
+          if (inside) return true;
+        }
         return false;
       }
       case "ellipse": {
         if (xys.length < 2 || !xys[0] || !xys[1]) return false;
-        const x0 = Math.min(xys[0].x, xys[1].x);
-        const x1 = Math.max(xys[0].x, xys[1].x);
-        const y0 = Math.min(xys[0].y, xys[1].y);
-        const y1 = Math.max(xys[0].y, xys[1].y);
-        const onEdge =
-          Math.abs(distToSeg(x, y, x0, y0, x1, y0)) <= 6 ||
-          Math.abs(distToSeg(x, y, x1, y0, x1, y1)) <= 6 ||
-          Math.abs(distToSeg(x, y, x1, y1, x0, y1)) <= 6 ||
-          Math.abs(distToSeg(x, y, x0, y1, x0, y0)) <= 6;
-        return onEdge;
+        const cx = (xys[0].x + xys[1].x) / 2;
+        const cy = (xys[0].y + xys[1].y) / 2;
+        const rx = Math.abs(xys[1].x - xys[0].x) / 2;
+        const ry = Math.abs(xys[1].y - xys[0].y) / 2;
+        if (rx < 4 || ry < 4) return false;
+        const nx = (x - cx) / rx;
+        const ny = (y - cy) / ry;
+        // inside or on the ellipse (TV selects the whole body)
+        return nx * nx + ny * ny <= 1;
+      }
+      case "ray":
+      case "infoline": {
+        if (xys.length < 2 || !xys[0] || !xys[1]) return false;
+        const ln = extendedLine(xys[0], xys[1], dr.type === "ray" ? "right" : "both");
+        if (ln) return distToSeg(x, y, ln.x1, ln.y1, ln.x2, ln.y2) <= 6;
+        return distToSeg(x, y, xys[0].x, xys[0].y, xys[1].x, xys[1].y) <= 6;
+      }
+      case "channel": {
+        if (xys.length < 3 || !xys[0] || !xys[1] || !xys[2]) return false;
+        const a2 = { x: xys[0].x, y: xys[0].y + (xys[2].y - xys[1].y) };
+        const l1 = extendedLine(xys[0], xys[1], "right");
+        const l2 = extendedLine(a2, xys[2], "right");
+        const d1 = l1
+          ? distToSeg(x, y, l1.x1, l1.y1, l1.x2, l1.y2)
+          : distToSeg(x, y, xys[0].x, xys[0].y, xys[1].x, xys[1].y);
+        const d2 = l2
+          ? distToSeg(x, y, l2.x1, l2.y1, l2.x2, l2.y2)
+          : distToSeg(x, y, a2.x, a2.y, xys[2].x, xys[2].y);
+        return Math.min(d1, d2) <= 6;
       }
       case "fib":
       case "fibext": {
@@ -2171,6 +2228,8 @@ function PriceChart({
   const renderDrawing = (dr: Drawing) => {
     if (dr.hidden) return null;
     const color = dr.color ?? DEFAULT_COLOR[dr.type] ?? "#d4af37";
+    /** effective stroke width: user override or the renderer's default */
+    const sw = (def: number) => dr.width ?? def;
     const p = dr.points;
     const xy = p.length ? toXY(p[0]) : null;
 
@@ -2186,7 +2245,7 @@ function PriceChart({
               x2={W || 1}
               y2={xy.y}
               stroke={color}
-              strokeWidth={1}
+              strokeWidth={sw(1)}
               strokeDasharray="5 4"
               vectorEffect="non-scaling-stroke"
             />
@@ -2215,7 +2274,7 @@ function PriceChart({
               x2={xy.x}
               y2={H || 1}
               stroke={color}
-              strokeWidth={1}
+              strokeWidth={sw(1)}
               strokeDasharray="5 4"
               vectorEffect="non-scaling-stroke"
             />
@@ -2234,7 +2293,7 @@ function PriceChart({
         );
       }
       case "trend":
-        return <g key={dr.id}>{renderPoly(p, color)}</g>;
+        return <g key={dr.id}>{renderPoly(p, color, false, sw(1.5))}</g>;
       case "ray":
       case "infoline": {
         if (p.length < 2) return null;
@@ -2242,7 +2301,7 @@ function PriceChart({
         const b = toXY(p[1]);
         if (!a || !b) return null;
         const ln = extendedLine(a, b, dr.type === "ray" ? "right" : "both");
-        if (!ln) return renderPoly(p, color);
+        if (!ln) return renderPoly(p, color, false, sw(1.5));
         return (
           <g key={dr.id}>
             <line
@@ -2251,7 +2310,7 @@ function PriceChart({
               x2={ln.x2}
               y2={ln.y2}
               stroke={color}
-              strokeWidth={1.5}
+              strokeWidth={sw(1.5)}
               vectorEffect="non-scaling-stroke"
             />
             <circle cx={a.x} cy={a.y} r={3} fill={color} />
@@ -2278,7 +2337,7 @@ function PriceChart({
                 x2={l1.x2}
                 y2={l1.y2}
                 stroke={color}
-                strokeWidth={1.5}
+                strokeWidth={sw(1.5)}
                 vectorEffect="non-scaling-stroke"
               />
             )}
@@ -2289,7 +2348,7 @@ function PriceChart({
                 x2={l2.x2}
                 y2={l2.y2}
                 stroke={color}
-                strokeWidth={1.5}
+                strokeWidth={sw(1.5)}
                 strokeDasharray="6 4"
                 vectorEffect="non-scaling-stroke"
               />
@@ -2312,7 +2371,7 @@ function PriceChart({
               x2={b.x}
               y2={b.y - head}
               stroke={color}
-              strokeWidth={2}
+              strokeWidth={sw(2)}
               strokeLinecap="round"
               vectorEffect="non-scaling-stroke"
             />
@@ -2334,7 +2393,7 @@ function PriceChart({
         const d = `${xys.map((c, i) => `${i === 0 ? "M" : "L"}${c.x},${c.y}`).join(" ")} Z`;
         return (
           <g key={dr.id}>
-            <path d={d} fill="rgba(212,175,55,0.08)" stroke={color} strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
+            <path d={d} fill="rgba(212,175,55,0.08)" stroke={color} strokeWidth={sw(1.5)} vectorEffect="non-scaling-stroke" />
           </g>
         );
       }
@@ -2345,7 +2404,7 @@ function PriceChart({
         const d = `${xys.map((c, i) => `${i === 0 ? "M" : "L"}${c.x},${c.y}`).join(" ")} Z`;
         return (
           <g key={dr.id}>
-            <path d={d} fill="rgba(212,175,55,0.08)" stroke={color} strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
+            <path d={d} fill="rgba(212,175,55,0.08)" stroke={color} strokeWidth={sw(1.5)} vectorEffect="non-scaling-stroke" />
           </g>
         );
       }
@@ -2359,16 +2418,16 @@ function PriceChart({
         const ry = Math.abs(b.y - xy.y) / 2;
         return (
           <g key={dr.id}>
-            <ellipse cx={cx} cy={cy} rx={rx} ry={ry} fill="rgba(212,175,55,0.08)" stroke={color} strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
+            <ellipse cx={cx} cy={cy} rx={rx} ry={ry} fill="rgba(212,175,55,0.08)" stroke={color} strokeWidth={sw(1.5)} vectorEffect="non-scaling-stroke" />
           </g>
         );
       }
       case "brush":
-        return <g key={dr.id}>{renderPoly(p, color, false, 1.5)}</g>;
+        return <g key={dr.id}>{renderPoly(p, color, false, sw(1.5))}</g>;
       case "highlight":
-        return <g key={dr.id}>{renderPoly(p, color, false, 9, 0.35)}</g>;
+        return <g key={dr.id}>{renderPoly(p, color, false, dr.width ?? 9, 0.35)}</g>;
       case "path":
-        return <g key={dr.id}>{renderPoly(p, color)}</g>;
+        return <g key={dr.id}>{renderPoly(p, color, false, sw(1.5))}</g>;
       case "text": {
         if (!xy) return null;
         return (
@@ -2417,7 +2476,7 @@ function PriceChart({
               rx={4}
               fill="rgba(212,175,55,0.15)"
               stroke={color}
-              strokeWidth={1}
+              strokeWidth={sw(1)}
             />
             <text x={xy.x + 6} y={xy.y - 14} fill="#e8e8ec" fontSize={10}>
               {(dr.text ?? "").slice(0, 28)}
@@ -2446,7 +2505,7 @@ function PriceChart({
               height={y1 - y0}
               fill="rgba(33,150,243,0.06)"
               stroke={color}
-              strokeWidth={1}
+              strokeWidth={sw(1)}
               strokeDasharray="5 4"
               vectorEffect="non-scaling-stroke"
             />
@@ -2463,7 +2522,10 @@ function PriceChart({
         if (!b) return null;
         const dP = p[1].price - p[0].price;
         const pct = p[0].price ? (dP / p[0].price) * 100 : 0;
-        const bars = Math.max(1, Math.round(Math.abs(p[1].time - p[0].time)));
+        const bars = Math.max(
+          1,
+          Math.round(Math.abs(p[1].time - p[0].time) / timeframeSeconds(timeframe)),
+        );
         const midX = (xy.x + b.x) / 2;
         const midY = (xy.y + b.y) / 2;
         return (
@@ -2474,7 +2536,7 @@ function PriceChart({
               x2={b.x}
               y2={b.y}
               stroke={color}
-              strokeWidth={1.5}
+              strokeWidth={sw(1.5)}
               strokeDasharray="6 4"
               vectorEffect="non-scaling-stroke"
             />
@@ -2488,7 +2550,7 @@ function PriceChart({
               rx={3}
               fill="rgba(5,5,5,0.85)"
               stroke={color}
-              strokeWidth={1}
+              strokeWidth={sw(1)}
             />
             <text
               x={midX}
@@ -2841,6 +2903,65 @@ function PriceChart({
                 </button>
               </div>
             ))}
+          </div>
+        )}
+
+        {/* selected drawing style editor (color / width / delete) */}
+        {showTools && selDrawing && !selDrawing.hidden && (
+          <div className="absolute left-1/2 top-2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-border bg-panel/95 px-2 py-1 shadow-xl backdrop-blur">
+            <span className="text-[10px] font-semibold uppercase text-muted">
+              {TOOL_META[selDrawing.type].label}
+            </span>
+            <span className="h-3 w-px bg-border" />
+            {STYLE_COLORS.map((c) => {
+              const active =
+                (selDrawing.color ?? DEFAULT_COLOR[selDrawing.type] ?? "#d4af37") === c;
+              return (
+                <button
+                  key={c}
+                  type="button"
+                  title={`Color ${c}`}
+                  onClick={() => updateDrawing(selDrawing.id, { color: c })}
+                  className={`h-4 w-4 rounded-full border-2 transition-transform hover:scale-110 ${
+                    active ? "border-text" : "border-transparent"
+                  }`}
+                  style={{ backgroundColor: c }}
+                />
+              );
+            })}
+            <span className="h-3 w-px bg-border" />
+            {STYLE_WIDTHS.map((w) => (
+              <button
+                key={w}
+                type="button"
+                title={`${w}px stroke`}
+                onClick={() => updateDrawing(selDrawing.id, { width: w })}
+                className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                  selDrawing.width === w
+                    ? "bg-gold text-black"
+                    : "text-muted hover:bg-panel-2 hover:text-text"
+                }`}
+              >
+                {w}
+              </button>
+            ))}
+            <span className="h-3 w-px bg-border" />
+            <button
+              type="button"
+              title="Delete drawing"
+              onClick={() => deleteDrawing(selDrawing.id)}
+              className="rounded p-1 text-muted hover:bg-panel-2 hover:text-bear"
+            >
+              <Trash2 className="h-3 w-3" strokeWidth={1.75} />
+            </button>
+            <button
+              type="button"
+              title="Deselect (Esc)"
+              onClick={() => setSelId(null)}
+              className="rounded p-1 text-muted hover:bg-panel-2 hover:text-text"
+            >
+              <X className="h-3 w-3" strokeWidth={1.75} />
+            </button>
           </div>
         )}
 

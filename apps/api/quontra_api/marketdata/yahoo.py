@@ -232,6 +232,16 @@ class YahooAdapter(MarketDataAdapter):
             if raw.upper().endswith(".NS") or raw.startswith("^"):
                 return raw
             return f"{raw.upper()}.NS"
+        if self.market == Market.CRYPTO:
+            base = raw.upper()
+            for suffix in ("USDT", "USDC", "USD"):
+                if base.endswith(suffix) and len(base) > len(suffix):
+                    base = base[: -len(suffix)]
+                    break
+            base = base.rstrip("-/")
+            if not base or not base.isalnum():
+                raise MarketDataError(f"Unknown crypto symbol: {symbol}")
+            return f"{base}-USD"
         compact = raw.replace("/", "").replace("-", "").upper()
         if not compact or len(compact) != 6 or not compact.isalpha():
             raise MarketDataError(f"Unknown forex pair: {symbol}")

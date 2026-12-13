@@ -49,19 +49,50 @@ class HyperliquidAdapter(MarketDataAdapter):
         self._ws_task: asyncio.Task | None = None
         self._ws_connected = False
         self._last_ws_message_ms: int = 0
+        self._yahoo: Any = None
+        self._rest_failing = False
+
+    # -------------------------------------------------- Yahoo spot fallback
+    # Some hosting egress IPs receive500s from Hyperliquid's REST API
+    # (observed from Railway). Charts/quotes then degrade to Yahoo spot
+    # instead of failing; the primary path is retried on every call.
+    def _yahoo_adapter(self) -> Any:
+        if self._yahoo is None:
+            from .yahoo import YahooAdapter
+
+            self._yahoo = YahooAdapter(Market.CRYPTO)
+        return self._yahoo
+
+    @staticmethod
+    def _fallback_symbol(symbol: str) -> str | None:
+        raw = symbol.strip()
+        if not raw or ":" in raw or "/" in raw:
+            return None  # namespaced/xyz instruments have no Yahoo equivalent
+        return raw
 
     # ------------------------------------------------------------------ REST
     async def _post(self, payload: dict[str, Any]) -> Any:
         try:
             resp = await self._client.post(f"{self.rest_url}/info", json=payload)
             resp.raise_for_status()
+            self._rest_failing = False
             return resp.json()
         except httpx.HTTPError as exc:
+            self._rest_failing = True
             raise MarketDataError(f"Hyperliquid REST error: {exc}") from exc
 
     async def list_instruments(self) -> list[Instrument]:
         if self._instruments is not None:
             return self._instruments
+        try:
+            return await self._load_instruments()
+        except MarketDataError:
+            # Hyperliquid unreachable (e.g. blocked hosting egress IP): no
+            # hardcoded fallback list — return empty rather than crash.
+            # The failure is not cached, so the next call retries.
+            return []
+
+    async def _load_instruments(self) -> list[Instrument]:
         # universe from perps metadata; includes xyz namespace instruments when present
         meta = await self._post({"type": "meta"})
         ctxs = await self._post({"type": "metaAndAssetCtxs"})
@@ -108,6 +139,33 @@ class HyperliquidAdapter(MarketDataAdapter):
         return instruments
 
     async def get_candles(
+        self,
+        symbol: str,
+        timeframe: str,
+        limit: int = 300,
+        end_time: int | None = None,
+    ) -> list[Candle]:
+        if timeframe not in TIMEFRAME_SECONDS:
+            raise MarketDataError(f"Unsupported timeframe: {timeframe}")
+        try:
+            return await self._hl_candles(symbol, timeframe, limit, end_time)
+        except MarketDataError:
+            ysym = self._fallback_symbol(symbol)
+            if ysym is None:
+                raise
+            try:
+                candles = await self._yahoo_adapter().get_candles(
+                    ysym, timeframe, limit, end_time=end_time
+                )
+            except MarketDataError as exc:
+                raise MarketDataError(
+                    f"Hyperliquid and Yahoo both failed for {symbol}: {exc}"
+                ) from exc
+            if not candles:
+                raise MarketDataError(f"No Yahoo fallback candles for {symbol}")
+            return candles
+
+    async def _hl_candles(
         self,
         symbol: str,
         timeframe: str,
@@ -168,6 +226,32 @@ class HyperliquidAdapter(MarketDataAdapter):
         return candles[-limit:] if len(candles) > limit else candles
 
     async def get_quote(self, symbol: str) -> Quote:
+        try:
+            return await self._hl_quote(symbol)
+        except MarketDataError:
+            ysym = self._fallback_symbol(symbol)
+            if ysym is None:
+                raise
+            try:
+                q = await self._yahoo_adapter().get_quote(ysym)
+            except MarketDataError as exc:
+                raise MarketDataError(
+                    f"Hyperliquid and Yahoo both failed for {symbol}: {exc}"
+                ) from exc
+            now_ms = int(time.time() * 1000)
+            self._last_quote_ms[symbol] = now_ms
+            return Quote(
+                symbol=symbol,
+                market=Market.CRYPTO,
+                bid=q.bid,
+                ask=q.ask,
+                last=q.last,
+                timestamp_ms=q.timestamp_ms or now_ms,
+                source="yahoo-fallback",
+                stale=False,
+            )
+
+    async def _hl_quote(self, symbol: str) -> Quote:
         ctx = await self._post({"type": "allMids"})
         px = ctx.get(symbol)
         if px is None:
@@ -198,11 +282,15 @@ class HyperliquidAdapter(MarketDataAdapter):
             if self._last_ws_message_ms
             else False
         )
+        desc = "Hyperliquid perps/spot — 24/7" + (
+            " · WebSocket live" if connected else " · REST only"
+        )
+        if self._rest_failing:
+            desc += " · Yahoo fallback"
         return MarketStatus(
             market=Market.CRYPTO,
             open=True,  # crypto trades 24/7
-            description="Hyperliquid perps/spot — 24/7"
-            + (" · WebSocket live" if connected else " · REST only"),
+            description=desc,
             next_change_ms=None,
             timestamp_ms=int(time.time() * 1000),
         )
@@ -252,9 +340,33 @@ class HyperliquidAdapter(MarketDataAdapter):
                 break
             except Exception:
                 self._ws_connected = False
+                # WS unreachable (e.g. host egress IP blocked): push REST
+                # quotes so subscribers still get updates via the fallback.
+                await self._poll_once()
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, 30.0)
         self._ws_connected = False
+
+    async def _poll_once(self) -> None:
+        """Deliver one round of quotes to subscribers while the WS is down.
+
+        get_quote falls back to Yahoo spot when Hyperliquid's API is
+        unreachable, so live prices keep updating (at reconnect cadence)
+        even from hosting providers whose egress Hyperliquid blocks.
+        """
+        for coin in list(self._subscribers):
+            subs = self._subscribers.get(coin) or []
+            if not subs:
+                continue
+            try:
+                quote = await self.get_quote(coin)
+            except Exception:
+                continue
+            for cb in subs:
+                try:
+                    cb(quote)
+                except Exception:
+                    pass
 
     def _handle_ws_message(self, message: str | bytes) -> None:
         try:

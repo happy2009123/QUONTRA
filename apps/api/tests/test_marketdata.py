@@ -13,6 +13,7 @@ from quontra_api.marketdata import (
     DataNotConfigured,
     Market,
     MarketDataError,
+    Quote,
     validate_candles,
 )
 from quontra_api.marketdata.forex import ForexAdapter, CORE_PAIRS
@@ -288,6 +289,16 @@ def make_hl_client(handler):
     return httpx.AsyncClient(transport=httpx.MockTransport(handler))
 
 
+class _YahooDown:
+    """Yahoo stub that fails — keeps Hyperliquid fallback tests off the network."""
+
+    async def get_candles(self, *args, **kwargs):
+        raise MarketDataError("yahoo down")
+
+    async def get_quote(self, *args, **kwargs):
+        raise MarketDataError("yahoo down")
+
+
 def test_hyperliquid_parse_instruments(monkeypatch):
     async def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content.decode())
@@ -428,6 +439,7 @@ def test_hyperliquid_http_error_raises():
     async def run():
         adapter = HyperliquidAdapter("https://x", "wss://x")
         adapter._client = make_hl_client(handler)
+        adapter._yahoo_adapter = lambda: _YahooDown()  # no real fallback network
         try:
             await adapter.get_candles("BTC", "1m")
             return None
@@ -438,6 +450,7 @@ def test_hyperliquid_http_error_raises():
 
     exc = asyncio.run(run())
     assert isinstance(exc, MarketDataError)
+    assert "Yahoo" in str(exc)  # combined error reports both providers
 
 
 def test_hyperliquid_ws_message_parsing():
@@ -474,6 +487,7 @@ def test_hyperliquid_ws_reconnect_backoff():
 
     async def run():
         adapter = HyperliquidAdapter("https://x", "wss://127.0.0.1:1")  # dead port
+        adapter._yahoo_adapter = lambda: _YahooDown()  # no real fallback network
         adapter.subscribe("BTC", lambda q: None)  # creates the loop task
         await asyncio.sleep(1.5)  # allow first failure + backoff start
         adapter._subscribers.clear()  # allow loop exit
@@ -487,6 +501,90 @@ def test_hyperliquid_ws_reconnect_backoff():
 
     connected = asyncio.run(run())  # must not raise: reconnection logic held
     assert connected is False
+
+
+def test_yahoo_crypto_symbol_mapping():
+    from quontra_api.marketdata.yahoo import YahooAdapter
+
+    y = YahooAdapter(Market.CRYPTO)
+    assert y._yahoo_symbol("BTC") == "BTC-USD"
+    assert y._yahoo_symbol("BTCUSDT") == "BTC-USD"
+    assert y._yahoo_symbol("eth") == "ETH-USD"
+    with pytest.raises(MarketDataError):
+        y._yahoo_symbol("xyz:XYZ100")  # namespace has no Yahoo equivalent
+
+
+def test_hyperliquid_candles_fall_back_to_yahoo():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, text="blocked")
+
+    canned = [
+        Candle(time=1_700_000_000, open=1.0, high=2.0, low=0.5, close=1.5, volume=10.0)
+    ]
+
+    class YahooStub:
+        async def get_candles(self, symbol, timeframe, limit=300, end_time=None):
+            assert symbol == "BTC"
+            return canned
+
+    async def run():
+        adapter = HyperliquidAdapter("https://x", "wss://x")
+        adapter._client = make_hl_client(handler)
+        adapter._yahoo_adapter = lambda: YahooStub()
+        out = await adapter.get_candles("BTC", "1m", limit=10)
+        await adapter.close()
+        return out
+
+    assert asyncio.run(run()) is canned
+
+
+def test_hyperliquid_quote_fall_back_preserves_symbol():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, text="blocked")
+
+    class YahooStub:
+        async def get_quote(self, symbol):
+            assert symbol == "BTC"
+            return Quote(
+                symbol="BTC-USD",
+                market=Market.CRYPTO,
+                bid=100.0,
+                ask=100.5,
+                last=100.25,
+                timestamp_ms=1_700_000_000_000,
+                source="yahoo-finance",
+                stale=False,
+            )
+
+    async def run():
+        adapter = HyperliquidAdapter("https://x", "wss://x")
+        adapter._client = make_hl_client(handler)
+        adapter._yahoo_adapter = lambda: YahooStub()
+        q = await adapter.get_quote("BTC")
+        await adapter.close()
+        return q, adapter
+
+    q, adapter = asyncio.run(run())
+    assert q.symbol == "BTC"  # original symbol preserved for subscribers
+    assert q.source == "yahoo-fallback"
+    assert q.last == 100.25
+    assert adapter.is_stale("BTC") is False  # fallback stamps freshness
+
+
+def test_hyperliquid_instruments_fallback_empty_not_cached():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, text="blocked")
+
+    async def run():
+        adapter = HyperliquidAdapter("https://x", "wss://x")
+        adapter._client = make_hl_client(handler)
+        out = await adapter.list_instruments()
+        await adapter.close()
+        return out, adapter
+
+    out, adapter = asyncio.run(run())
+    assert out == []
+    assert adapter._instruments is None  # failure not cached — retried later
 
 
 # ------------------------------------------------------------------ india

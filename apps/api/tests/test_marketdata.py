@@ -170,7 +170,7 @@ def test_yahoo_instruments_catalog():
     india, forex = asyncio.run(run())
     ind_syms = [i.symbol for i in india]
     assert "NIFTY50" in ind_syms and "SENSEX" in ind_syms
-    # broad-market additions: NIFTY 100/200/500, midcaps, FIN, VIX, BSE 100/200/500
+    # broad-market additions: NIFTY 100/200/500, next50, midcaps, FIN, VIX, BSE 100/200/500
     assert {"NIFTYNEXT50", "NIFTY100", "NIFTY200", "NIFTY500", "NIFTYMIDCAP50",
             "NIFTYMIDCAP150", "NIFTYFIN", "INDIAVIX",
             "BSE100", "BSE200", "BSE500"} <= set(ind_syms)
@@ -182,6 +182,46 @@ def test_yahoo_instruments_catalog():
     assert by_sym["RELIANCE"].metadata["type"] == "equity"
     fx_syms = [i.symbol for i in forex]
     assert "EUR/USD" in fx_syms and "USD/JPY" in fx_syms
+
+
+# --------------------------------------------------------------- world indices
+def test_indices_symbol_mapping():
+    from quontra_api.marketdata.yahoo import YahooAdapter
+
+    ind = YahooAdapter(Market.INDICES)
+    assert ind._yahoo_symbol("SP500") == "^GSPC"
+    assert ind._yahoo_symbol("dax") == "^GDAXI"
+    assert ind._yahoo_symbol("MIB") == "FTSEMIB.MI"
+    assert ind._yahoo_symbol("SSE") == "000001.SS"
+    assert ind._yahoo_symbol("TA35") == "TA35.TA"
+    # Yahoo-native symbols pass through unchanged (case-sensitive)
+    assert ind._yahoo_symbol("^GSPC") == "^GSPC"
+    with pytest.raises(MarketDataError):
+        ind._yahoo_symbol("NOTANINDEX")
+
+
+def test_indices_instruments_catalog():
+    from quontra_api.marketdata.yahoo import YahooAdapter
+
+    async def run():
+        return await YahooAdapter(Market.INDICES).list_instruments()
+
+    items = asyncio.run(run())
+    syms = [i.symbol for i in items]
+    assert {"SP500", "DJIA", "NASDAQ", "NIKKEI", "DAX", "FTSE100",
+            "HANGSENG", "BOVESPA", "VIX"} <= set(syms)
+    assert len(items) >= 30
+    assert all(i.metadata["type"] == "index" for i in items)
+    assert all(i.market == Market.INDICES for i in items)
+
+
+def test_indices_status_describes_sessions():
+    from quontra_api.marketdata.yahoo import YahooAdapter
+
+    st = asyncio.run(YahooAdapter(Market.INDICES).get_status())
+    assert st.market == Market.INDICES
+    assert "sessions" in st.description.lower()
+    assert "world indices" in st.description.lower()
 
 
 def test_yahoo_repairs_invalid_ohlc_rows(monkeypatch):

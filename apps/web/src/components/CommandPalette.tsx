@@ -61,7 +61,7 @@ function loadSymbols(): Promise<SymbolEntry[]> {
     return symbolsPromise;
   }
   symbolsPromise = Promise.all(
-    (["crypto", "india", "forex"] as Market[]).map((m) =>
+    (["crypto", "india", "forex", "indices"] as Market[]).map((m) =>
       fetchInstruments(m)
         .then((r) =>
           r.instruments.map((i) => ({ market: m, symbol: i.symbol, display: i.display }))

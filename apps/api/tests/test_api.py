@@ -208,6 +208,17 @@ def test_default_forex_provider_is_yahoo(client):
     assert "EUR/USD" in symbols
 
 
+def test_indices_market_lists_world_indices(client):
+    r = client.get("/api/markets/indices/instruments")
+    assert r.status_code == 200
+    body = r.json()
+    symbols = {i["symbol"] for i in body["instruments"]}
+    assert {"SP500", "DJIA", "NASDAQ", "NIKKEI", "DAX", "FTSE100",
+            "HANGSENG", "BOVESPA"} <= symbols
+    assert body["count"] >= 30
+    assert all(i["metadata"]["type"] == "index" for i in body["instruments"])
+
+
 def test_websocket_connects(client):
     with client.websocket_connect("/ws/market") as ws:
         ws.send_text('{"op":"ping"}')

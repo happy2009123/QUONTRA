@@ -460,6 +460,10 @@ async def health() -> dict[str, Any]:
                 md_service.adapter(Market.FOREX), "provider", ""
             )
             or "not configured",
+            "indices_provider": getattr(
+                md_service.adapter(Market.INDICES), "provider", ""
+            )
+            or "not configured",
             "ai_provider": settings.ai_provider if settings.ai_api_key else "not configured (template explanations)",
             "database": "connected" if db.configured else "not configured",
             "monitor_targets": len(monitor.targets),
@@ -1355,7 +1359,7 @@ _SCREENER_TTL_S = 60
 
 @app.get("/api/screener")
 async def screener(
-    market: str = Query(..., description="crypto | india | forex"),
+    market: str = Query(..., description="crypto | india | forex | indices"),
     limit: int = Query(default=40, ge=1, le=60),
     request: Request = None,
 ) -> dict[str, Any]:
@@ -1369,7 +1373,7 @@ async def screener(
         m = Market(market)
     except ValueError:
         raise HTTPException(
-            status_code=400, detail="market must be crypto, india or forex"
+            status_code=400, detail="market must be crypto, india, forex or indices"
         )
     cache_key = f"{m.value}:{limit}"
     cached = _screener_cache.get(cache_key)

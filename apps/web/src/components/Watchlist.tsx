@@ -29,6 +29,7 @@ const MARKETS: { key: Market; label: string }[] = [
   { key: "crypto", label: "Crypto (Hyperliquid)" },
   { key: "india", label: "India (NSE/BSE)" },
   { key: "forex", label: "Forex" },
+  { key: "indices", label: "World Indices" },
 ];
 
 export default function Watchlist({ market, onMarketChange, selected, onSelect }: Props) {

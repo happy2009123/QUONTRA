@@ -90,7 +90,7 @@ class PaperTradingEngine:
 
         if side not in ("buy", "sell"):
             return PaperOrderResult(ok=False, error="side must be buy|sell")
-        if market not in ("crypto", "india", "forex"):
+        if market not in ("crypto", "india", "forex", "indices"):
             return PaperOrderResult(ok=False, error="invalid market")
 
         try:

@@ -112,6 +112,57 @@ def _is_index_yahoo(yahoo: str) -> bool:
     """True for index symbols: ^ prefixes plus NSE/BSE index stubs."""
     return yahoo.startswith("^") or yahoo.startswith("NIFTY") or yahoo.startswith("BSE-")
 
+
+# World stock-market indices: app symbol -> (yahoo symbol, display name).
+# Every entry verified live against Yahoo (2026-12-13): quote + real chart
+# history (range=1y > 100 bars). Yahoo-native symbols keep their exact case.
+INDICES_CATALOG: dict[str, tuple[str, str]] = {
+    # United States
+    "SP500": ("^GSPC", "S&P 500"),
+    "DJIA": ("^DJI", "Dow Jones Industrial Average"),
+    "NASDAQ": ("^IXIC", "NASDAQ Composite"),
+    "NAS100": ("^NDX", "NASDAQ-100"),
+    "RUSSELL2000": ("^RUT", "Russell 2000"),
+    "NYSE": ("^NYA", "NYSE Composite"),
+    "SP100": ("^OEX", "S&P 100"),
+    "SP400": ("^MID", "S&P 400 MidCap"),
+    "SOX": ("^SOX", "PHLX Semiconductor"),
+    "VIX": ("^VIX", "CBOE Volatility Index"),
+    "DJT": ("^DJT", "Dow Jones Transportation Avg"),
+    "US10Y": ("^TNX", "US 10Y Treasury Yield"),
+    # Europe
+    "FTSE100": ("^FTSE", "FTSE 100"),
+    "DAX": ("^GDAXI", "DAX"),
+    "CAC40": ("^FCHI", "CAC 40"),
+    "IBEX35": ("^IBEX", "IBEX 35"),
+    "MIB": ("FTSEMIB.MI", "FTSE MIB"),
+    "AEX": ("^AEX", "AEX"),
+    "SMI": ("^SSMI", "Swiss Market Index"),
+    "OMXS30": ("^OMX", "OMX Stockholm 30"),
+    "ATX": ("^ATX", "ATX Austria"),
+    "EUROSTOXX50": ("^STOXX50E", "EURO STOXX 50"),
+    "STOXX600": ("^STOXX", "STOXX Europe 600"),
+    "ISEQ": ("^ISEQ", "ISEQ All Share"),
+    # Asia
+    "NIKKEI": ("^N225", "Nikkei 225"),
+    "HANGSENG": ("^HSI", "Hang Seng"),
+    "SSE": ("000001.SS", "SSE Composite"),
+    "SHENZHEN": ("399001.SZ", "Shenzhen Component"),
+    "KOSPI": ("^KS11", "KOSPI"),
+    "TAIWAN": ("^TWII", "Taiwan Weighted"),
+    "STI": ("^STI", "Straits Times"),
+    "ASX200": ("^AXJO", "S&P/ASX 200"),
+    "ALLORD": ("^AORD", "All Ordinaries"),
+    "JAKARTA": ("^JKSE", "Jakarta Composite"),
+    # Americas
+    "BOVESPA": ("^BVSP", "Ibovespa"),
+    "TSX": ("^GSPTSE", "S&P/TSX Composite"),
+    "IPC": ("^MXX", "IPC Mexico"),
+    # Oceania / Middle East
+    "NZX50": ("^NZ50", "S&P/NZX 50"),
+    "TA35": ("TA35.TA", "TA-35"),
+}
+
 FOREX_CATALOG: list[str] = [
     "EUR/USD",
     "GBP/USD",
@@ -166,6 +217,14 @@ class YahooAdapter(MarketDataAdapter):
     # ------------------------------------------------------------- mapping
     def _yahoo_symbol(self, symbol: str) -> str:
         raw = symbol.strip()
+        if self.market == Market.INDICES:
+            hit = INDICES_CATALOG.get(raw.upper())
+            if hit:
+                return hit[0]
+            # pass Yahoo-native symbols through unchanged (case-sensitive)
+            if raw.startswith("^") or "." in raw:
+                return raw
+            raise MarketDataError(f"Unknown world index: {symbol}")
         if self.market == Market.INDIA:
             hit = INDIA_CATALOG.get(raw.upper())
             if hit:
@@ -261,6 +320,12 @@ class YahooAdapter(MarketDataAdapter):
                                      "source": "yahoo-finance"})
                 for key, (yahoo, name) in INDIA_CATALOG.items() if key != "NIFTY"
             ]
+        elif self.market == Market.INDICES:
+            self._instruments = [
+                Instrument(symbol=key, display=name, market=Market.INDICES,
+                           metadata={"type": "index", "source": "yahoo-finance"})
+                for key, (yahoo, name) in INDICES_CATALOG.items()
+            ]
         else:
             self._instruments = [
                 Instrument(symbol=p, display=p, market=Market.FOREX,
@@ -350,6 +415,38 @@ class YahooAdapter(MarketDataAdapter):
 
     async def get_status(self) -> MarketStatus:
         now = int(time.time())
+        if self.market == Market.INDICES:
+            # Union of the major sessions (UTC): Asia ~00:00-06:00,
+            # Europe 07:00-15:30, US 14:30-21:00, Mon-Fri.
+            day = time.gmtime(now).tm_wday
+            tod = now % 86400
+            open_now = day < 5 and (tod < 6 * 3600 or 7 * 3600 <= tod < 21 * 3600)
+            if open_now:
+                next_change = None
+                if tod < 6 * 3600:
+                    next_change = max(7 * 3600 - tod, 0) * 1000
+                elif tod < 21 * 3600:
+                    next_change = max(21 * 3600 - tod, 0) * 1000
+            else:
+                wait = 0
+                if day >= 5:
+                    wait = ((7 - day) * 86400) - tod + 7 * 3600
+                elif tod >= 21 * 3600:
+                    wait = (86400 - tod) + 7 * 3600
+                elif tod >= 6 * 3600:
+                    wait = 7 * 3600 - tod
+                next_change = max(wait, 0) * 1000
+            return MarketStatus(
+                market=Market.INDICES,
+                open=open_now,
+                description=(
+                    "Yahoo Finance · world indices — Asia/Europe/US sessions"
+                    if open_now
+                    else "Yahoo Finance · world indices — sessions vary by exchange"
+                ),
+                next_change_ms=next_change,
+                timestamp_ms=now * 1000,
+            )
         if self.market == Market.INDIA:
             day = time.gmtime(now).tm_wday
             tod = now % 86400

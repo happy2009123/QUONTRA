@@ -458,6 +458,7 @@ export default function SignalsPage() {
                     <option value="crypto">Crypto</option>
                     <option value="india">India</option>
                     <option value="forex">Forex</option>
+                    <option value="indices">World Indices</option>
                   </select>
                 </label>
                 <label className="block">

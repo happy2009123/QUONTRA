@@ -12,6 +12,7 @@ const SYMBOLS: Record<Market, string[]> = {
   crypto: ["BTC", "ETH", "SOL"],
   india: ["NIFTY50", "BANKNIFTY", "SENSEX"],
   forex: ["EUR/USD", "GBP/USD", "USD/JPY"],
+  indices: ["SP500", "DJIA", "NIKKEI"],
 };
 
 function StatCard({ label, value, tone }: { label: string; value: string; tone?: string }) {
@@ -226,6 +227,7 @@ export default function BacktestPage() {
               <option value="crypto">crypto</option>
               <option value="india">india</option>
               <option value="forex">forex</option>
+              <option value="indices">indices</option>
             </select>
           </Field>
 

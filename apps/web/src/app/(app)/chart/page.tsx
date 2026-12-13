@@ -144,7 +144,7 @@ function ChartInner() {
     const st = searchParams.get("strategy");
     setSlots((prev) => {
       const next = [...prev];
-      if (m === "crypto" || m === "india" || m === "forex") {
+      if (m === "crypto" || m === "india" || m === "forex" || m === "indices") {
         next[0] = { market: m, symbol: s || next[0].symbol };
       } else if (s) {
         next[0] = { ...next[0], symbol: s };

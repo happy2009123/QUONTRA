@@ -21,6 +21,7 @@ const MARKETS: { key: Market; label: string }[] = [
   { key: "crypto", label: "Crypto" },
   { key: "india", label: "India" },
   { key: "forex", label: "Forex" },
+  { key: "indices", label: "Indices" },
 ];
 
 const COLUMNS: { key: SortKey; label: string; align: string }[] = [

@@ -11,6 +11,7 @@ class Market(str, Enum):
     CRYPTO = "crypto"
     INDIA = "india"
     FOREX = "forex"
+    INDICES = "indices"
 
 
 @dataclass(frozen=True)

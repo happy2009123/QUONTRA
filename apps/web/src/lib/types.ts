@@ -1,4 +1,4 @@
-export type Market = "crypto" | "india" | "forex";
+export type Market = "crypto" | "india" | "forex" | "indices";
 
 export type Timeframe =
   | "1m"

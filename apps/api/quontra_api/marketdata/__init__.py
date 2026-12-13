@@ -58,6 +58,7 @@ class MarketDataService:
             ),
             Market.INDIA: india,
             Market.FOREX: forex,
+            Market.INDICES: YahooAdapter(Market.INDICES),
         }
 
     def adapter(self, market: Market | str) -> MarketDataAdapter:
@@ -96,7 +97,9 @@ class MarketDataService:
                 st = await self.status(market)
             except MarketDataError:
                 st = None
-            if st is not None and st.open:
+            # World indices span every session: a bar from a closed exchange
+            # is normal even while other sessions are open — never reject it.
+            if st is not None and st.open and Market(market) is not Market.INDICES:
                 raise
             validate_candles(candles, timeframe, allow_stale=True)
         return candles

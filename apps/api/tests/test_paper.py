@@ -55,6 +55,19 @@ async def test_invalid_side_rejected(engine):
     assert not res.ok
 
 
+async def test_invalid_market_rejected(engine):
+    res = await engine.place_order(**base_kwargs(engine, market="stocks"))
+    assert not res.ok
+    assert res.error == "invalid market"
+
+
+async def test_indices_market_accepted(engine):
+    res = await engine.place_order(
+        **base_kwargs(engine, market="indices", symbol="SP500")
+    )
+    assert res.ok
+    assert res.order["market"] == "indices"
+
 async def test_risk_based_sizing(engine):
     # equity 100k, risk 1% = 1000; entry 100, stop 90 → risk 10/unit → qty 100
     res = await engine.place_order(

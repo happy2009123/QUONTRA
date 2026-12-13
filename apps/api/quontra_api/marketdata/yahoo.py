@@ -37,13 +37,26 @@ SESSION_START_S = 9 * 3600 + 15 * 60 - IST_OFFSET_S
 SESSION_END_S = 15 * 3600 + 30 * 60 - IST_OFFSET_S
 
 # display symbol -> (yahoo symbol, display name)
-# Every entry verified live against Yahoo (2026-12-10): quotes + candles.
+# Every entry verified live against Yahoo (2026-12-13): quote + real chart
+# history (range=1y must return >100 bars — Yahoo carries quote-only stubs
+# for some indices, which are unusable for charts and therefore excluded).
 INDIA_CATALOG: dict[str, tuple[str, str]] = {
-    # indices
+    # broad-market indices
     "NIFTY50": ("^NSEI", "NIFTY 50"),
     "NIFTY": ("^NSEI", "NIFTY 50"),
+    "NIFTYNEXT50": ("^NSMIDCP", "NIFTY NEXT 50"),
+    "NIFTY100": ("^CNX100", "NIFTY 100"),
+    "NIFTY200": ("^CNX200", "NIFTY 200"),
+    "NIFTY500": ("^CRSLDX", "NIFTY 500"),
+    "NIFTYMIDCAP50": ("^NSEMDCP50", "NIFTY MIDCAP 50"),
+    "NIFTYMIDCAP150": ("NIFTYMIDCAP150.NS", "NIFTY MIDCAP 150"),
+    "NIFTYFIN": ("NIFTY_FIN_SERVICE.NS", "NIFTY FIN SERVICE"),
     "BANKNIFTY": ("^NSEBANK", "NIFTY BANK"),
     "SENSEX": ("^BSESN", "S&P BSE SENSEX"),
+    "BSE100": ("BSE-100.BO", "S&P BSE 100"),
+    "BSE200": ("BSE-200.BO", "S&P BSE 200"),
+    "BSE500": ("BSE-500.BO", "S&P BSE 500"),
+    "INDIAVIX": ("^INDIAVIX", "INDIA VIX"),
     # sector indices
     "NIFTYIT": ("^CNXIT", "NIFTY IT"),
     "NIFTYPHARMA": ("^CNXPHARMA", "NIFTY PHARMA"),
@@ -93,6 +106,11 @@ INDIA_CATALOG: dict[str, tuple[str, str]] = {
     "NESTLEIND": ("NESTLEIND.NS", "Nestle India"),
     "GRASIM": ("GRASIM.NS", "Grasim Industries"),
 }
+
+
+def _is_index_yahoo(yahoo: str) -> bool:
+    """True for index symbols: ^ prefixes plus NSE/BSE index stubs."""
+    return yahoo.startswith("^") or yahoo.startswith("NIFTY") or yahoo.startswith("BSE-")
 
 FOREX_CATALOG: list[str] = [
     "EUR/USD",
@@ -239,7 +257,7 @@ class YahooAdapter(MarketDataAdapter):
         if self.market == Market.INDIA:
             self._instruments = [
                 Instrument(symbol=key, display=name, market=Market.INDIA,
-                           metadata={"type": "index" if yahoo.startswith("^") else "equity",
+                           metadata={"type": "index" if _is_index_yahoo(yahoo) else "equity",
                                      "source": "yahoo-finance"})
                 for key, (yahoo, name) in INDIA_CATALOG.items() if key != "NIFTY"
             ]

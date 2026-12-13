@@ -120,6 +120,10 @@ def test_yahoo_symbol_mapping():
     assert ind._yahoo_symbol("NIFTY50") == "^NSEI"
     assert ind._yahoo_symbol("BANKNIFTY") == "^NSEBANK"
     assert ind._yahoo_symbol("SENSEX") == "^BSESN"
+    assert ind._yahoo_symbol("NIFTY500") == "^CRSLDX"
+    assert ind._yahoo_symbol("INDIAVIX") == "^INDIAVIX"
+    assert ind._yahoo_symbol("BSE100") == "BSE-100.BO"
+    assert ind._yahoo_symbol("NIFTYMIDCAP150") == "NIFTYMIDCAP150.NS"
     assert ind._yahoo_symbol("RELIANCE") == "RELIANCE.NS"
     fx = YahooAdapter(Market.FOREX)
     assert fx._yahoo_symbol("EUR/USD") == "EURUSD=X"
@@ -166,7 +170,16 @@ def test_yahoo_instruments_catalog():
     india, forex = asyncio.run(run())
     ind_syms = [i.symbol for i in india]
     assert "NIFTY50" in ind_syms and "SENSEX" in ind_syms
-    assert len(india) >= 10
+    # broad-market additions: NIFTY 100/200/500, midcaps, FIN, VIX, BSE 100/200/500
+    assert {"NIFTYNEXT50", "NIFTY100", "NIFTY200", "NIFTY500", "NIFTYMIDCAP50",
+            "NIFTYMIDCAP150", "NIFTYFIN", "INDIAVIX",
+            "BSE100", "BSE200", "BSE500"} <= set(ind_syms)
+    assert len(india) >= 25
+    by_sym = {i.symbol: i for i in india}
+    assert by_sym["INDIAVIX"].metadata["type"] == "index"
+    assert by_sym["BSE500"].metadata["type"] == "index"
+    assert by_sym["NIFTYMIDCAP150"].metadata["type"] == "index"
+    assert by_sym["RELIANCE"].metadata["type"] == "equity"
     fx_syms = [i.symbol for i in forex]
     assert "EUR/USD" in fx_syms and "USD/JPY" in fx_syms
 

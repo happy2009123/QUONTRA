@@ -149,8 +149,11 @@ def test_backtest_request_bars_bounds():
 
 def test_knobs_off_are_identity(engine):
     """Default config must be byte-identical to explicit None knobs."""
-    a = run(engine, "supertrend")
-    b = run(engine, "supertrend", fixed_target_r=None, regime_ema=None)
+    # one shared candle series: make_candles anchors to wall-clock time, so two
+    # separate builds can land on different seconds and break the identity check
+    candles = make_candles(600, trend=0.5, seed=21)
+    a = run(engine, "supertrend", candles=candles)
+    b = run(engine, "supertrend", candles=candles, fixed_target_r=None, regime_ema=None)
     assert a.to_dict() == b.to_dict()
 
 

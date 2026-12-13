@@ -11,7 +11,19 @@ export type IndicatorKey =
   | "stoch"
   | "adx"
   | "atr"
-  | "obv";
+  | "obv"
+  | "cci"
+  | "willr"
+  | "mfi"
+  | "roc"
+  | "momentum"
+  | "aroon"
+  | "psar"
+  | "wma"
+  | "hma"
+  | "stochrsi"
+  | "kc"
+  | "donchian";
 
 export interface IndicatorParamDef {
   key: string;
@@ -142,6 +154,114 @@ export const INDICATORS: IndicatorMeta[] = [
     kind: "oscillator",
     params: [],
     outputs: [{ key: "obv", label: "OBV", color: "#2196f3", kind: "line" }],
+  },
+  {
+    key: "cci",
+    name: "Commodity Channel Index",
+    kind: "oscillator",
+    params: [{ key: "period", label: "Length", def: 20, min: 2, max: 200, step: 1 }],
+    outputs: [{ key: "cci", label: "CCI", color: "#ff9800", kind: "line" }],
+  },
+  {
+    key: "willr",
+    name: "Williams %R",
+    kind: "oscillator",
+    params: [{ key: "period", label: "Length", def: 14, min: 2, max: 200, step: 1 }],
+    outputs: [{ key: "willr", label: "%R", color: "#ea3943", kind: "line" }],
+  },
+  {
+    key: "mfi",
+    name: "Money Flow Index",
+    kind: "oscillator",
+    params: [{ key: "period", label: "Length", def: 14, min: 2, max: 200, step: 1 }],
+    outputs: [{ key: "mfi", label: "MFI", color: "#16c784", kind: "line" }],
+  },
+  {
+    key: "roc",
+    name: "Rate of Change",
+    kind: "oscillator",
+    params: [{ key: "period", label: "Length", def: 12, min: 1, max: 200, step: 1 }],
+    outputs: [{ key: "roc", label: "ROC", color: "#2196f3", kind: "line" }],
+  },
+  {
+    key: "momentum",
+    name: "Momentum",
+    kind: "oscillator",
+    params: [{ key: "period", label: "Length", def: 10, min: 1, max: 200, step: 1 }],
+    outputs: [{ key: "mom", label: "Mom", color: "#ab47bc", kind: "line" }],
+  },
+  {
+    key: "aroon",
+    name: "Aroon",
+    kind: "oscillator",
+    params: [{ key: "period", label: "Length", def: 14, min: 2, max: 200, step: 1 }],
+    outputs: [
+      { key: "up", label: "Aroon Up", color: "#2196f3", kind: "line" },
+      { key: "down", label: "Aroon Down", color: "#ea3943", kind: "line" },
+    ],
+  },
+  {
+    key: "psar",
+    name: "Parabolic SAR",
+    kind: "overlay",
+    params: [
+      { key: "step", label: "Step", def: 0.02, min: 0.001, max: 0.2, step: 0.001 },
+      { key: "max", label: "Max AF", def: 0.2, min: 0.01, max: 1, step: 0.01 },
+    ],
+    outputs: [{ key: "psar", label: "PSAR", color: "#7e57c2", kind: "line" }],
+  },
+  {
+    key: "wma",
+    name: "Weighted Moving Average",
+    kind: "overlay",
+    params: [{ key: "period", label: "Length", def: 20, min: 1, max: 500, step: 1 }],
+    outputs: [{ key: "wma", label: "WMA", color: "#26c6da", kind: "line" }],
+  },
+  {
+    key: "hma",
+    name: "Hull Moving Average",
+    kind: "overlay",
+    params: [{ key: "period", label: "Length", def: 20, min: 2, max: 500, step: 1 }],
+    outputs: [{ key: "hma", label: "HMA", color: "#16c784", kind: "line" }],
+  },
+  {
+    key: "stochrsi",
+    name: "Stochastic RSI",
+    kind: "oscillator",
+    params: [
+      { key: "rsiPeriod", label: "RSI Length", def: 14, min: 2, max: 100, step: 1 },
+      { key: "k", label: "%K", def: 14, min: 1, max: 100, step: 1 },
+      { key: "d", label: "%D", def: 3, min: 1, max: 100, step: 1 },
+    ],
+    outputs: [
+      { key: "k", label: "%K", color: "#2196f3", kind: "line" },
+      { key: "d", label: "%D", color: "#ff9800", kind: "line" },
+    ],
+  },
+  {
+    key: "kc",
+    name: "Keltner Channels",
+    kind: "overlay",
+    params: [
+      { key: "period", label: "Length", def: 20, min: 2, max: 500, step: 1 },
+      { key: "mult", label: "Multiplier", def: 2, min: 0.5, max: 10, step: 0.1 },
+    ],
+    outputs: [
+      { key: "upper", label: "KC Up", color: "rgba(212,175,55,0.55)", kind: "line" },
+      { key: "mid", label: "KC Mid", color: "rgba(139,139,147,0.9)", kind: "line" },
+      { key: "lower", label: "KC Low", color: "rgba(212,175,55,0.55)", kind: "line" },
+    ],
+  },
+  {
+    key: "donchian",
+    name: "Donchian Channels",
+    kind: "overlay",
+    params: [{ key: "period", label: "Length", def: 20, min: 2, max: 500, step: 1 }],
+    outputs: [
+      { key: "upper", label: "DC Up", color: "rgba(33,150,243,0.7)", kind: "line" },
+      { key: "mid", label: "DC Mid", color: "rgba(139,139,147,0.9)", kind: "line" },
+      { key: "lower", label: "DC Low", color: "rgba(33,150,243,0.7)", kind: "line" },
+    ],
   },
 ];
 
@@ -513,6 +633,279 @@ function obvArr(bars: Candle[]): (number | null)[] {
   return out;
 }
 
+function cciArr(bars: Candle[], period: number): (number | null)[] {
+  const n = bars.length;
+  const out = nulls(n);
+  if (n < period || period <= 0) return out;
+  const tp = bars.map((b) => (b.high + b.low + b.close) / 3);
+  for (let i = period - 1; i < n; i++) {
+    let sum = 0;
+    for (let j = i - period + 1; j <= i; j++) sum += tp[j];
+    const sma = sum / period;
+    let dev = 0;
+    for (let j = i - period + 1; j <= i; j++) dev += Math.abs(tp[j] - sma);
+    dev /= period;
+    out[i] = dev === 0 ? 0 : (tp[i] - sma) / (0.015 * dev);
+  }
+  return out;
+}
+
+function willrArr(bars: Candle[], period: number): (number | null)[] {
+  const n = bars.length;
+  const out = nulls(n);
+  if (n < period || period <= 0) return out;
+  for (let i = period - 1; i < n; i++) {
+    let hh = -Infinity;
+    let ll = Infinity;
+    for (let j = i - period + 1; j <= i; j++) {
+      if (bars[j].high > hh) hh = bars[j].high;
+      if (bars[j].low < ll) ll = bars[j].low;
+    }
+    out[i] = hh === ll ? -50 : (-100 * (hh - bars[i].close)) / (hh - ll);
+  }
+  return out;
+}
+
+function mfiArr(bars: Candle[], period: number): (number | null)[] {
+  const n = bars.length;
+  const out = nulls(n);
+  if (n < period + 1 || period <= 0) return out;
+  const tp = bars.map((b) => (b.high + b.low + b.close) / 3);
+  const pos: number[] = [0];
+  const neg: number[] = [0];
+  for (let i = 1; i < n; i++) {
+    const flow = tp[i] * bars[i].volume;
+    pos[i] = tp[i] > tp[i - 1] ? flow : 0;
+    neg[i] = tp[i] < tp[i - 1] ? flow : 0;
+  }
+  for (let i = period; i < n; i++) {
+    let p = 0;
+    let m = 0;
+    for (let j = i - period + 1; j <= i; j++) {
+      p += pos[j];
+      m += neg[j];
+    }
+    out[i] = m === 0 ? 100 : 100 - 100 / (1 + p / m);
+  }
+  return out;
+}
+
+function rocArr(closes: number[], period: number): (number | null)[] {
+  const out = nulls(closes.length);
+  if (period <= 0) return out;
+  for (let i = period; i < closes.length; i++) {
+    const base = closes[i - period];
+    out[i] = base === 0 ? null : (100 * (closes[i] - base)) / base;
+  }
+  return out;
+}
+
+function momentumArr(closes: number[], period: number): (number | null)[] {
+  const out = nulls(closes.length);
+  if (period <= 0) return out;
+  for (let i = period; i < closes.length; i++) out[i] = closes[i] - closes[i - period];
+  return out;
+}
+
+function aroonArr(
+  bars: Candle[],
+  period: number
+): [(number | null)[], (number | null)[]] {
+  const n = bars.length;
+  const up = nulls(n);
+  const down = nulls(n);
+  if (n <= period || period <= 0) return [up, down];
+  for (let i = period; i < n; i++) {
+    let hh = -Infinity;
+    let ll = Infinity;
+    let hhIdx = i;
+    let llIdx = i;
+    for (let j = i - period; j <= i; j++) {
+      if (bars[j].high >= hh) {
+        hh = bars[j].high;
+        hhIdx = j;
+      }
+      if (bars[j].low <= ll) {
+        ll = bars[j].low;
+        llIdx = j;
+      }
+    }
+    up[i] = (100 * (period - (i - hhIdx))) / period;
+    down[i] = (100 * (period - (i - llIdx))) / period;
+  }
+  return [up, down];
+}
+
+function psarArr(bars: Candle[], step: number, maxAf: number): (number | null)[] {
+  const n = bars.length;
+  const out = nulls(n);
+  if (n < 3) return out;
+  let isLong = bars[1].close >= bars[0].close;
+  let sar = isLong
+    ? Math.min(bars[0].low, bars[1].low)
+    : Math.max(bars[0].high, bars[1].high);
+  let ep = isLong
+    ? Math.max(bars[0].high, bars[1].high)
+    : Math.min(bars[0].low, bars[1].low);
+  let af = step;
+  for (let i = 2; i < n; i++) {
+    const c = bars[i];
+    const prev = bars[i - 1];
+    sar = sar + af * (ep - sar);
+    if (isLong) {
+      sar = Math.min(sar, prev.low, bars[i - 2].low);
+      if (c.low <= sar) {
+        isLong = false;
+        sar = ep;
+        ep = c.low;
+        af = step;
+      } else if (c.high > ep) {
+        ep = c.high;
+        af = Math.min(af + step, maxAf);
+      }
+    } else {
+      sar = Math.max(sar, prev.high, bars[i - 2].high);
+      if (c.high >= sar) {
+        isLong = true;
+        sar = ep;
+        ep = c.high;
+        af = step;
+      } else if (c.low < ep) {
+        ep = c.low;
+        af = Math.min(af + step, maxAf);
+      }
+    }
+    out[i] = sar;
+  }
+  return out;
+}
+
+function wmaArr(vals: number[], period: number): (number | null)[] {
+  const n = vals.length;
+  const out = nulls(n);
+  if (period <= 0) return out;
+  const denom = (period * (period + 1)) / 2;
+  for (let i = period - 1; i < n; i++) {
+    let s = 0;
+    for (let j = 0; j < period; j++) s += vals[i - j] * (period - j);
+    out[i] = s / denom;
+  }
+  return out;
+}
+
+function hmaArr(vals: number[], period: number): (number | null)[] {
+  const n = vals.length;
+  const out = nulls(n);
+  const half = Math.max(1, Math.floor(period / 2));
+  const sqrtP = Math.max(1, Math.floor(Math.sqrt(period)));
+  if (period < 2 || n < period) return out;
+  const wHalf = wmaArr(vals, half);
+  const wFull = wmaArr(vals, period);
+  const raw: (number | null)[] = vals.map((_, i) =>
+    wHalf[i] == null || wFull[i] == null
+      ? null
+      : 2 * (wHalf[i] as number) - (wFull[i] as number)
+  );
+  const first = raw.findIndex((v) => v != null);
+  if (first < 0) return out;
+  const denom = (sqrtP * (sqrtP + 1)) / 2;
+  for (let i = first + sqrtP - 1; i < n; i++) {
+    let s = 0;
+    let ok = true;
+    for (let j = 0; j < sqrtP; j++) {
+      const v = raw[i - j];
+      if (v == null) {
+        ok = false;
+        break;
+      }
+      s += v * (sqrtP - j);
+    }
+    if (ok) out[i] = s / denom;
+  }
+  return out;
+}
+
+function stochRsiArr(
+  closes: number[],
+  rsiPeriod: number,
+  kPeriod: number,
+  dPeriod: number
+): [(number | null)[], (number | null)[]] {
+  const n = closes.length;
+  const k = nulls(n);
+  const d = nulls(n);
+  const rsi = rsiArr(closes, rsiPeriod);
+  for (let i = rsiPeriod + kPeriod - 1; i < n; i++) {
+    let hh = -Infinity;
+    let ll = Infinity;
+    for (let j = i - kPeriod + 1; j <= i; j++) {
+      const v = rsi[j];
+      if (v == null) continue;
+      if (v > hh) hh = v;
+      if (v < ll) ll = v;
+    }
+    const v = rsi[i];
+    if (v != null && hh > -Infinity) k[i] = hh === ll ? 0 : (100 * (v - ll)) / (hh - ll);
+  }
+  for (let i = 0; i < n; i++) {
+    let s = 0;
+    let c = 0;
+    for (let j = i - dPeriod + 1; j <= i; j++) {
+      if (j >= 0 && k[j] != null) {
+        s += k[j] as number;
+        c++;
+      }
+    }
+    if (c === dPeriod && dPeriod > 0) d[i] = s / dPeriod;
+  }
+  return [k, d];
+}
+
+function kcArr(
+  bars: Candle[],
+  period: number,
+  mult: number
+): [(number | null)[], (number | null)[], (number | null)[]] {
+  const n = bars.length;
+  const mid = emaArr(
+    bars.map((b) => b.close),
+    period
+  );
+  const atrs = atrArr(bars, period);
+  const upper = nulls(n);
+  const lower = nulls(n);
+  for (let i = 0; i < n; i++) {
+    const a = atrs[i];
+    if (mid[i] == null || a == null) continue;
+    upper[i] = (mid[i] as number) + mult * a;
+    lower[i] = (mid[i] as number) - mult * a;
+  }
+  return [upper, mid, lower];
+}
+
+function donchianArr(
+  bars: Candle[],
+  period: number
+): [(number | null)[], (number | null)[], (number | null)[]] {
+  const n = bars.length;
+  const upper = nulls(n);
+  const mid = nulls(n);
+  const lower = nulls(n);
+  if (period <= 0) return [upper, mid, lower];
+  for (let i = period - 1; i < n; i++) {
+    let hh = -Infinity;
+    let ll = Infinity;
+    for (let j = i - period + 1; j <= i; j++) {
+      if (bars[j].high > hh) hh = bars[j].high;
+      if (bars[j].low < ll) ll = bars[j].low;
+    }
+    upper[i] = hh;
+    lower[i] = ll;
+    mid[i] = (hh + ll) / 2;
+  }
+  return [upper, mid, lower];
+}
+
 export function computeIndicator(inst: IndicatorInst, bars: Candle[]): ComputedOutput[] {
   const meta = indicatorMeta(inst.key);
   const n = bars.length;
@@ -585,6 +978,61 @@ export function computeIndicator(inst: IndicatorInst, bars: Candle[]): ComputedO
     case "obv":
       put(0, obvArr(bars));
       break;
+    case "cci":
+      put(0, cciArr(bars, pv(inst, "period")));
+      break;
+    case "willr":
+      put(0, willrArr(bars, pv(inst, "period")));
+      break;
+    case "mfi":
+      put(0, mfiArr(bars, pv(inst, "period")));
+      break;
+    case "roc":
+      put(0, rocArr(closes, pv(inst, "period")));
+      break;
+    case "momentum":
+      put(0, momentumArr(closes, pv(inst, "period")));
+      break;
+    case "aroon": {
+      const [u, d] = aroonArr(bars, pv(inst, "period"));
+      put(0, u);
+      put(1, d);
+      break;
+    }
+    case "psar":
+      put(0, psarArr(bars, pv(inst, "step"), pv(inst, "max")));
+      break;
+    case "wma":
+      put(0, wmaArr(closes, pv(inst, "period")));
+      break;
+    case "hma":
+      put(0, hmaArr(closes, pv(inst, "period")));
+      break;
+    case "stochrsi": {
+      const [k, d] = stochRsiArr(
+        closes,
+        pv(inst, "rsiPeriod"),
+        pv(inst, "k"),
+        pv(inst, "d")
+      );
+      put(0, k);
+      put(1, d);
+      break;
+    }
+    case "kc": {
+      const [u, m, l] = kcArr(bars, pv(inst, "period"), pv(inst, "mult"));
+      put(0, u);
+      put(1, m);
+      put(2, l);
+      break;
+    }
+    case "donchian": {
+      const [u, m, l] = donchianArr(bars, pv(inst, "period"));
+      put(0, u);
+      put(1, m);
+      put(2, l);
+      break;
+    }
   }
 
   if (inst.color && outs.length > 0) outs[0].color = inst.color;

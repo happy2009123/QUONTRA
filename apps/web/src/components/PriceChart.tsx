@@ -34,6 +34,7 @@ import {
   ArrowUp,
   Brush,
   CalendarRange,
+  Camera,
   Circle,
   Crosshair,
   Eye,
@@ -43,11 +44,14 @@ import {
   List,
   ListOrdered,
   Magnet,
+  Maximize2,
+  Minimize2,
   Minus,
   MousePointer2,
   MoreVertical,
   MoveRight,
   Redo2,
+  RotateCcw,
   Ruler,
   Square,
   Spline,
@@ -59,6 +63,8 @@ import {
   Type,
   Undo2,
   X,
+  ZoomIn,
+  ZoomOut,
   type LucideIcon,
 } from "lucide-react";
 import { fetchCandles, wsUrl, type AnalyzeResponse, type CandlesResponse } from "@/lib/api";
@@ -275,6 +281,8 @@ interface Props {
   alerts?: { id: string; price: number; condition: "above" | "below" }[];
   /** right-click "create alert" handler — enables the chart context menu */
   onRequestAlert?: (price: number, condition: "above" | "below") => void;
+  /** remove an alert from the context menu (nearby active alert) */
+  onRemoveAlert?: (id: string) => void;
 }
 
 export type Tool =
@@ -421,6 +429,7 @@ function PriceChart({
   onMagnetChange,
   alerts,
   onRequestAlert,
+  onRemoveAlert,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -1644,6 +1653,39 @@ function PriceChart({
     }
   };
 
+  /** zoom the time axis around its center (factor < 1 zooms in) */
+  const zoomBy = (factor: number) => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const ts = chart.timeScale();
+    const r = ts.getVisibleLogicalRange();
+    if (!r) return;
+    const span = Math.max(10, (r.to - r.from) * factor);
+    const center = (r.to + r.from) / 2;
+    ts.setVisibleLogicalRange({ from: center - span / 2, to: center + span / 2 });
+  };
+
+  const resetView = () => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    chart.timeScale().fitContent();
+    chart.priceScale("right").setAutoScale(true);
+  };
+
+  const takeScreenshot = () => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    try {
+      const canvas = chart.takeScreenshot();
+      const a = document.createElement("a");
+      a.href = canvas.toDataURL("image/png");
+      a.download = `QUONTRA-${symbol}-${timeframe}.png`;
+      a.click();
+    } catch {
+      /* screenshot unavailable in this state */
+    }
+  };
+
   // keep the button in sync with ESC / native exits
   useEffect(() => {
     const onFs = () => setFullscreen(Boolean(document.fullscreenElement));
@@ -1932,7 +1974,7 @@ function PriceChart({
     e.preventDefault();
     setCtxMenu({
       x: Math.max(4, Math.min(e.clientX, window.innerWidth - 230)),
-      y: Math.max(4, Math.min(e.clientY, window.innerHeight - 150)),
+      y: Math.max(4, Math.min(e.clientY, window.innerHeight - 200)),
       price: pt.price,
     });
   };
@@ -2741,6 +2783,57 @@ function PriceChart({
           className="pointer-events-none absolute bottom-0 left-0 z-10 -translate-x-1/2 rounded-t bg-gold px-1 py-0.5 font-mono text-[10px] font-semibold text-black"
         />
 
+        {/* zoom / reset / screenshot / fullscreen cluster (bottom-right) */}
+        {showLegend && (
+          <div className="absolute bottom-7 right-2 z-20 flex items-center gap-0.5 rounded-lg border border-border bg-panel/90 p-1 backdrop-blur">
+            <button
+              type="button"
+              title="Zoom in"
+              onClick={() => zoomBy(0.75)}
+              className="rounded p-1 text-muted hover:bg-panel-2 hover:text-gold"
+            >
+              <ZoomIn className="h-3.5 w-3.5" strokeWidth={1.75} />
+            </button>
+            <button
+              type="button"
+              title="Zoom out"
+              onClick={() => zoomBy(4 / 3)}
+              className="rounded p-1 text-muted hover:bg-panel-2 hover:text-gold"
+            >
+              <ZoomOut className="h-3.5 w-3.5" strokeWidth={1.75} />
+            </button>
+            <button
+              type="button"
+              title="Reset view"
+              onClick={resetView}
+              className="rounded p-1 text-muted hover:bg-panel-2 hover:text-gold"
+            >
+              <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.75} />
+            </button>
+            <span className="h-3 w-px bg-border" />
+            <button
+              type="button"
+              title="Save screenshot"
+              onClick={takeScreenshot}
+              className="rounded p-1 text-muted hover:bg-panel-2 hover:text-gold"
+            >
+              <Camera className="h-3.5 w-3.5" strokeWidth={1.75} />
+            </button>
+            <button
+              type="button"
+              title="Fullscreen"
+              onClick={toggleFullscreen}
+              className="rounded p-1 text-muted hover:bg-panel-2 hover:text-gold"
+            >
+              {fullscreen ? (
+                <Minimize2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+              ) : (
+                <Maximize2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+              )}
+            </button>
+          </div>
+        )}
+
         {/* drawing toolbar */}
         {showTools && (
           <div className="absolute left-2 top-2 z-20 flex max-h-[calc(100%-1rem)] flex-col gap-0.5 overflow-y-auto rounded-lg border border-border bg-panel/90 p-1 backdrop-blur">
@@ -3057,49 +3150,71 @@ function PriceChart({
         )}
 
         {/* alert context menu (right-click on the chart) */}
-        {ctxMenu && (
-          <div
-            data-ctx-menu
-            className="fixed z-50 w-52 rounded-lg border border-border bg-panel p-1 shadow-2xl"
-            style={{ left: ctxMenu.x, top: ctxMenu.y }}
-          >
-            <div className="px-2 py-1 text-[10px] font-semibold uppercase text-muted">
-              Alert · {fmtPrice(ctxMenu.price)}
+        {ctxMenu && (() => {
+          // nearest active alert within ~0.15% of the clicked price → removable
+          const near =
+            alerts && alerts.length > 0 && ctxMenu.price > 0
+              ? alerts.find(
+                  (a) => Math.abs(a.price - ctxMenu.price) / ctxMenu.price <= 0.0015,
+                )
+              : undefined;
+          return (
+            <div
+              data-ctx-menu
+              className="fixed z-50 w-52 rounded-lg border border-border bg-panel p-1 shadow-2xl"
+              style={{ left: ctxMenu.x, top: ctxMenu.y }}
+            >
+              <div className="px-2 py-1 text-[10px] font-semibold uppercase text-muted">
+                Alert · {fmtPrice(ctxMenu.price)}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  onRequestAlert?.(ctxMenu.price, "above");
+                  setCtxMenu(null);
+                }}
+                className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-xs text-text hover:bg-panel-2"
+              >
+                <span className="h-2 w-2 rounded-full bg-bull" />
+                Alert when price is above
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onRequestAlert?.(ctxMenu.price, "below");
+                  setCtxMenu(null);
+                }}
+                className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-xs text-text hover:bg-panel-2"
+              >
+                <span className="h-2 w-2 rounded-full bg-bear" />
+                Alert when price is below
+              </button>
+              {near && onRemoveAlert && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onRemoveAlert(near.id);
+                    setCtxMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-xs text-bear hover:bg-bear/10"
+                >
+                  <Trash2 className="h-3 w-3" strokeWidth={1.75} />
+                  Remove alert · {fmtPrice(near.price)}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(String(ctxMenu.price));
+                  setCtxMenu(null);
+                }}
+                className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-xs text-muted hover:bg-panel-2 hover:text-text"
+              >
+                Copy price
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                onRequestAlert?.(ctxMenu.price, "above");
-                setCtxMenu(null);
-              }}
-              className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-xs text-text hover:bg-panel-2"
-            >
-              <span className="h-2 w-2 rounded-full bg-bull" />
-              Alert when price is above
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onRequestAlert?.(ctxMenu.price, "below");
-                setCtxMenu(null);
-              }}
-              className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-xs text-text hover:bg-panel-2"
-            >
-              <span className="h-2 w-2 rounded-full bg-bear" />
-              Alert when price is below
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                void navigator.clipboard?.writeText(String(ctxMenu.price));
-                setCtxMenu(null);
-              }}
-              className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-xs text-muted hover:bg-panel-2 hover:text-text"
-            >
-              Copy price
-            </button>
-          </div>
-        )}
+          );
+        })()}
 
         {status.loading && (
           <div className="absolute inset-0 z-30 flex items-center justify-center bg-panel/70 text-sm text-muted">

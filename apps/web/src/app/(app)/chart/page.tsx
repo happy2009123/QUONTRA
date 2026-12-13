@@ -18,6 +18,7 @@ import { useToast } from "@/components/Toast";
 import { Button, StatusDot, inputCls } from "@/components/ui";
 import {
   createAlert,
+  deleteAlert,
   fetchAlerts,
   fetchInstrumentsCached,
   fetchMonitors,
@@ -312,6 +313,19 @@ function ChartInner() {
       }
     },
     [market, symbol, toast, loadAlerts],
+  );
+
+  const handleRemoveAlert = useCallback(
+    async (id: string) => {
+      try {
+        await deleteAlert(id);
+        toast.success("Alert removed");
+        void loadAlerts();
+      } catch (e) {
+        toast.error(e instanceof Error ? e.message : "Could not remove alert");
+      }
+    },
+    [toast, loadAlerts],
   );
 
   // ------------------------------------------------------ symbol search (/)
@@ -1015,6 +1029,7 @@ function ChartInner() {
                   onMagnetChange={setMagnet}
                   alerts={i === activeIdx ? chartAlerts : undefined}
                   onRequestAlert={i === activeIdx ? handleRequestAlert : undefined}
+                  onRemoveAlert={i === activeIdx ? handleRemoveAlert : undefined}
                   chartType={chartType}
                   scaleMode={scaleMode}
                   autoscale={autoscale}

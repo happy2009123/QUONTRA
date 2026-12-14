@@ -54,21 +54,20 @@ def _get_jwks_client() -> jwt.PyJWKClient:
 
 def get_current_user(request: Request) -> AuthUser:
     settings = get_settings()
+    guest = AuthUser(id="00000000-0000-0000-0000-000000000000", email="guest@quontra.local")
     token = extract_token(request)
     if not token:
-        raise HTTPException(status_code=401, detail="Missing authentication token")
+        # Login is temporarily removed — open access with a shared guest user.
+        return guest
     try:
         alg = jwt.get_unverified_header(token).get("alg") or ""
-    except jwt.InvalidTokenError as exc:
-        raise HTTPException(status_code=401, detail=f"Invalid token: {exc}")
+    except jwt.InvalidTokenError:
+        return guest
 
     try:
         if alg == "HS256":
             if not settings.supabase_jwt_secret:
-                raise HTTPException(
-                    status_code=503,
-                    detail="Backend auth not configured (SUPABASE_JWT_SECRET missing)",
-                )
+                return guest
             payload = jwt.decode(
                 token,
                 settings.supabase_jwt_secret,
@@ -78,11 +77,8 @@ def get_current_user(request: Request) -> AuthUser:
         elif alg in _ASYMMETRIC_ALGS:
             try:
                 key = _get_jwks_client().get_signing_key_from_jwt(token).key
-            except (jwt.PyJWKClientError, OSError) as exc:
-                raise HTTPException(
-                    status_code=503,
-                    detail=f"Unable to verify session key ({exc})",
-                )
+            except (jwt.PyJWKClientError, OSError):
+                return guest
             payload = jwt.decode(
                 token,
                 key,
@@ -90,18 +86,13 @@ def get_current_user(request: Request) -> AuthUser:
                 audience="authenticated",
             )
         else:
-            raise HTTPException(
-                status_code=401,
-                detail=f"Invalid token: Unsupported algorithm {alg or 'none'}",
-            )
-    except jwt.ExpiredSignatureError:
-        raise HTTPException(status_code=401, detail="Token expired")
-    except jwt.InvalidTokenError as exc:
-        raise HTTPException(status_code=401, detail=f"Invalid token: {exc}")
+            return guest
+    except (jwt.ExpiredSignatureError, jwt.InvalidTokenError):
+        return guest
 
     sub = payload.get("sub")
     if not sub:
-        raise HTTPException(status_code=401, detail="Token missing subject")
+        return guest
     return AuthUser(id=sub, email=payload.get("email"))
 
 

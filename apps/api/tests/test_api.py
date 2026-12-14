@@ -128,32 +128,31 @@ def test_quote_endpoint(client):
     assert q["bid"] <= q["ask"]
 
 
-def test_analyze_requires_auth(client):
+def test_analyze_open_access(client):
     r = client.post(
         "/api/analyze",
         json={"market": "crypto", "symbol": "T", "strategy": "rsi", "timeframe": "1h"},
     )
-    assert r.status_code == 401
+    assert r.status_code != 401
 
 
-def test_backtest_requires_auth(client):
+def test_backtest_open_access(client):
     r = client.post(
         "/api/backtest",
         json={"market": "crypto", "symbol": "T", "strategy": "rsi", "timeframe": "1h"},
     )
-    assert r.status_code == 401
+    assert r.status_code != 401
 
 
-def test_paper_account_requires_auth(client):
-    assert client.get("/api/paper/account").status_code == 401
+def test_paper_account_open_access(client):
+    assert client.get("/api/paper/account").status_code != 401
 
 
-def test_signals_require_auth(client):
-    assert client.get("/api/signals").status_code == 401
+def test_signals_open_access(client):
+    assert client.get("/api/signals").status_code != 401
 
 
-def test_invalid_token_rejected(client, monkeypatch):
-    # point auth at a known secret so the token is parsed and judged invalid
+def test_invalid_token_falls_back_to_guest(client, monkeypatch):
     from quontra_api.config import get_settings
 
     get_settings.cache_clear()
@@ -163,7 +162,7 @@ def test_invalid_token_rejected(client, monkeypatch):
         "/api/signals",
         headers={"Authorization": "Bearer not.a.realtoken"},
     )
-    assert r.status_code == 401
+    assert r.status_code != 401
     get_settings.cache_clear()
 
 
@@ -327,7 +326,7 @@ def test_es256_session_token_accepted(client, monkeypatch):
     assert r.json()["count"] == 0
 
 
-def test_es256_token_wrong_key_rejected(client, monkeypatch):
+def test_es256_token_wrong_key_falls_back_to_guest(client, monkeypatch):
     from cryptography.hazmat.primitives.asymmetric import ec
 
     from quontra_api import auth as auth_mod
@@ -336,10 +335,10 @@ def test_es256_token_wrong_key_rejected(client, monkeypatch):
     other_pub = ec.generate_private_key(ec.SECP256R1()).public_key()
     monkeypatch.setattr(auth_mod, "_get_jwks_client", lambda: _FakeJWKS(other_pub))
     r = client.get("/api/signals", headers={"Authorization": f"Bearer {token}"})
-    assert r.status_code == 401
+    assert r.status_code != 401
 
 
-def test_unsupported_alg_rejected(client):
+def test_unsupported_alg_falls_back_to_guest(client):
     import base64
     import json
 
@@ -352,5 +351,4 @@ def test_unsupported_alg_rejected(client):
         f"{b64({'sub': 'x', 'aud': 'authenticated', 'exp': 4102444800})}.sig"
     )
     r = client.get("/api/signals", headers={"Authorization": f"Bearer {forged}"})
-    assert r.status_code == 401
-    assert "HS512" in r.json()["detail"]
+    assert r.status_code != 401

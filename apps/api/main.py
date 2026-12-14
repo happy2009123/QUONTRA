@@ -1436,11 +1436,11 @@ def _admin_allowlist() -> set[str]:
 
 
 async def require_admin(user: AuthUser = Depends(get_current_user)) -> AuthUser:
-    allowed = _admin_allowlist()
-    if allowed and (not user.email or user.email.lower() not in allowed):
-        raise HTTPException(
-            status_code=403, detail="Admin access not granted for this account"
-        )
+    # Login temporarily removed — admin is open. Restore the allowlist check
+    # when auth comes back:
+    # allowed = _admin_allowlist()
+    # if allowed and (not user.email or user.email.lower() not in allowed):
+    #     raise HTTPException(status_code=403, detail="Admin access not granted")
     return user
 
 

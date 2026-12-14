@@ -111,7 +111,9 @@ class SupabaseClient:
         )
         if resp.status_code >= 400:
             raise RuntimeError(f"supabase update {table}: {resp.text[:300]}")
-        return resp.json()
+        # Supabase returns an empty body when the filter matched 0 rows.
+        text = (resp.text or "").strip()
+        return resp.json() if text else None
 
     async def delete(self, table: str, params: dict[str, str]) -> Any:
         if not self.configured:
@@ -123,7 +125,8 @@ class SupabaseClient:
         )
         if resp.status_code >= 400:
             raise RuntimeError(f"supabase delete {table}: {resp.text[:300]}")
-        return resp.json()
+        text = (resp.text or "").strip()
+        return resp.json() if text else None
 
     async def close(self) -> None:
         await self._client.aclose()

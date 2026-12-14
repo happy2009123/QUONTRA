@@ -54,7 +54,7 @@ def _get_jwks_client() -> jwt.PyJWKClient:
 
 def get_current_user(request: Request) -> AuthUser:
     settings = get_settings()
-    guest = AuthUser(id="00000000-0000-0000-0000-000000000000", email="guest@quontra.local")
+    guest = AuthUser(id="11111111-1111-1111-1111-111111111111", email="guest@quontra.local")
     token = extract_token(request)
     if not token:
         # Login is temporarily removed — open access with a shared guest user.

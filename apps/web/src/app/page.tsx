@@ -74,13 +74,13 @@ export default function Home() {
             markets live
           </span>
           <Link
-            href="/login"
+            href="/dashboard"
             className="rounded px-3 py-2 text-muted transition-colors hover:text-text"
           >
             Sign in
           </Link>
           <Link
-            href="/register"
+            href="/dashboard"
             className="rounded bg-gold px-4 py-2 font-medium text-black transition-all hover:bg-[#e6c04a] hover:shadow-[0_0_24px_rgba(212,175,55,0.35)]"
           >
             Get started
@@ -106,13 +106,13 @@ export default function Home() {
         </p>
         <div className="mt-9 flex animate-fade-up delay-3 flex-wrap items-center justify-center gap-3">
           <Link
-            href="/register"
+            href="/dashboard"
             className="rounded bg-gold px-7 py-3 font-medium text-black transition-all hover:bg-[#e6c04a] hover:shadow-[0_0_32px_rgba(212,175,55,0.4)]"
           >
             Create free account
           </Link>
           <Link
-            href="/login"
+            href="/dashboard"
             className="rounded border border-border px-7 py-3 text-text transition-all hover:border-gold/60 hover:text-gold"
           >
             Sign in
@@ -181,7 +181,7 @@ export default function Home() {
             of the 31 built-in strategies in minutes.
           </p>
           <Link
-            href="/register"
+            href="/dashboard"
             className="mt-6 inline-block rounded bg-gold px-8 py-3 font-medium text-black transition-all hover:bg-[#e6c04a] hover:shadow-[0_0_32px_rgba(212,175,55,0.4)]"
           >
             Get started free
@@ -197,10 +197,10 @@ export default function Home() {
             financial advice.
           </span>
           <div className="flex gap-4">
-            <Link href="/login" className="transition-colors hover:text-text">
+            <Link href="/dashboard" className="transition-colors hover:text-text">
               Sign in
             </Link>
-            <Link href="/register" className="transition-colors hover:text-text">
+            <Link href="/dashboard" className="transition-colors hover:text-text">
               Register
             </Link>
           </div>

@@ -1,4 +1,3 @@
-import { redirect } from "next/navigation";
 import { LogOut } from "lucide-react";
 import { getSession, signOut } from "@/app/auth/actions";
 import { LogoMark, Tagline, Wordmark } from "@/components/Logo";
@@ -12,11 +11,10 @@ export const dynamic = "force-dynamic";
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   const user = await getSession();
-  if (!user) redirect("/login");
 
   const name =
-    (user.user_metadata?.display_name as string | undefined) ??
-    (user.email ?? "Trader");
+    (user?.user_metadata?.display_name as string | undefined) ??
+    (user?.email ?? "Trader");
   const initial = (name.trim().charAt(0) || "T").toUpperCase();
 
   return (
@@ -46,8 +44,8 @@ export default async function AppLayout({ children }: { children: React.ReactNod
               <div className="truncate text-xs font-medium text-text" title={name}>
                 {name}
               </div>
-              <div className="truncate text-[10px] text-muted" title={user.email ?? ""}>
-                {user.email ?? "Signed in"}
+              <div className="truncate text-[10px] text-muted" title={user?.email ?? ""}>
+                {user?.email ?? "Guest"}
               </div>
             </div>
             <button

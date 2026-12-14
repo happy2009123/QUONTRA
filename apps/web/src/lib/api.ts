@@ -125,38 +125,10 @@ async function request<T>(
   } else {
     detail = `Request failed (${res.status})`;
   }
-  // Session gone: bounce to sign-in — but at most once per 10s so a rejected
-  // session can never reload-loop between /dashboard and /login.
-  if (
-    res.status === 401 &&
-    typeof window !== "undefined" &&
-    !window.location.pathname.startsWith("/login")
-  ) {
-    const next = encodeURIComponent(
-      window.location.pathname + window.location.search
-    );
-    let lastBounce = 0;
-    try {
-      lastBounce = Number(sessionStorage.getItem("quontra.auth_bounce_at") || "0");
-    } catch {
-      lastBounce = 0;
-    }
-    if (Date.now() - lastBounce < 10_000) {
-      // Second rejection inside the guard window: stop navigating, clear the
-      // client-side session, and surface the backend's actual reason.
-      await clearSession();
-      throw new ApiError(
-        401,
-        `Backend rejected the session (${detail}). Local session cleared — reload the page to sign in again.`
-      );
-    }
-    try {
-      sessionStorage.setItem("quontra.auth_bounce_at", String(Date.now()));
-    } catch {
-      // storage unavailable — bounce anyway
-    }
-    window.location.assign(`/login?next=${next}&reason=${encodeURIComponent(detail)}`);
-    throw new ApiError(401, `Session expired (${detail}) — redirecting to sign-in…`);
+  // Session gone: no login page exists yet — surface the error directly.
+  if (res.status === 401 && typeof window !== "undefined") {
+    await clearSession();
+    throw new ApiError(401, `Session rejected (${detail}). Local session cleared — reload the page.`);
   }
   throw new ApiError(res.status, detail);
 }

@@ -4,35 +4,7 @@ import { redirect } from "next/navigation";
 import { headers } from "next/headers";
 import { createClient, supabaseConfigured } from "@/lib/supabase";
 
-export async function signIn(formData: FormData) {
-  const email = String(formData.get("email") ?? "").trim();
-  const password = String(formData.get("password") ?? "");
-  const next = String(formData.get("next") ?? "");
-  const dest =
-    next.startsWith("/") && !next.startsWith("//") ? next : "/dashboard";
-
-  if (!email || !password) {
-    return { error: "Email and password are required." };
-  }
-
-  if (!supabaseConfigured()) {
-    return { error: "Authentication isn't configured. Set NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY." };
-  }
-
-  try {
-    const supabase = await createClient();
-    const { error } = await supabase.auth.signInWithPassword({ email, password });
-    if (error) {
-      return { error: error.message };
-    }
-  } catch (e) {
-    return { error: e instanceof Error ? e.message : "Sign-in failed." };
-  }
-
-  redirect(dest);
-}
-
-export async function requestPasswordReset(formData: FormData) {
+export async function sendOtp(formData: FormData) {
   const email = String(formData.get("email") ?? "").trim();
 
   if (!email) {
@@ -40,92 +12,52 @@ export async function requestPasswordReset(formData: FormData) {
   }
 
   if (!supabaseConfigured()) {
-    return { error: "Authentication isn't configured." };
+    return { error: "Authentication isn't configured. Set NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY." };
   }
 
   try {
     const supabase = await createClient();
-    const origin = (await headers()).get("origin") ?? "";
-    const { error } = await supabase.auth.resetPasswordForEmail(email, {
-      redirectTo: `${origin}/reset-password`,
-    });
+    const { error } = await supabase.auth.signInWithOtp({ email });
     if (error) {
       return { error: error.message };
     }
   } catch (e) {
-    return { error: e instanceof Error ? e.message : "Couldn't send reset link." };
+    return { error: e instanceof Error ? e.message : "Failed to send code." };
   }
 
-  return { success: "Password reset link sent — check your email." };
+  return { success: `Code sent to ${email}. Check your inbox.` };
 }
 
-export async function resetPassword(formData: FormData) {
-  const password = String(formData.get("password") ?? "");
-  const confirm = String(formData.get("confirm") ?? "");
-
-  if (password.length < 8) {
-    return { error: "Password must be at least 8 characters." };
-  }
-  if (password !== confirm) {
-    return { error: "Passwords do not match." };
-  }
-
-  if (!supabaseConfigured()) {
-    return { error: "Authentication isn't configured." };
-  }
-
-  try {
-    const supabase = await createClient();
-    const { error } = await supabase.auth.updateUser({ password });
-    if (error) {
-      return { error: error.message };
-    }
-  } catch (e) {
-    return { error: e instanceof Error ? e.message : "Couldn't update password." };
-  }
-
-  redirect("/dashboard");
-}
-
-export async function signUp(formData: FormData) {
+export async function verifyOtp(formData: FormData) {
   const email = String(formData.get("email") ?? "").trim();
-  const password = String(formData.get("password") ?? "");
+  const token = String(formData.get("token") ?? "").trim();
   const name = String(formData.get("name") ?? "").trim();
   const next = String(formData.get("next") ?? "");
   const dest =
     next.startsWith("/") && !next.startsWith("//") ? next : "/dashboard";
 
-  if (!email || !password) {
-    return { error: "Email and password are required." };
-  }
-  if (password.length < 8) {
-    return { error: "Password must be at least 8 characters." };
+  if (!email || !token) {
+    return { error: "Email and code are required." };
   }
 
   if (!supabaseConfigured()) {
-    return { error: "Authentication isn't configured. Set NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY." };
+    return { error: "Authentication isn't configured." };
   }
 
-  let session = false;
   try {
     const supabase = await createClient();
-    const { data, error } = await supabase.auth.signUp({
-      email,
-      password,
-      options: { data: { display_name: name || email.split("@")[0] } },
-    });
+    const { data, error } = await supabase.auth.verifyOtp({ email, token, type: "email" });
     if (error) {
       return { error: error.message };
     }
-    session = Boolean(data.session);
+    if (name && data.user) {
+      await supabase.auth.updateUser({ data: { display_name: name || email.split("@")[0] } });
+    }
   } catch (e) {
-    return { error: e instanceof Error ? e.message : "Sign-up failed." };
+    return { error: e instanceof Error ? e.message : "Verification failed." };
   }
 
-  if (session) {
-    redirect(dest);
-  }
-  return { success: "Check your email to confirm your account." };
+  redirect(dest);
 }
 
 export async function signOut() {

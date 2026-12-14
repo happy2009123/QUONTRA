@@ -399,6 +399,25 @@ export interface ChartStatus {
   candleCount: number;
 }
 
+/** shallow content equality — avoids echo re-renders between chart and parent */
+export function sameDrawings(a: Drawing[], b: Drawing[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  return a.every((d, i) => {
+    const o = b[i];
+    return (
+      d.id === o.id &&
+      d.type === o.type &&
+      d.text === o.text &&
+      d.color === o.color &&
+      d.width === o.width &&
+      d.hidden === o.hidden &&
+      d.points.length === o.points.length &&
+      d.points.every((p, j) => p.time === o.points[j].time && p.price === o.points[j].price)
+    );
+  });
+}
+
 function PriceChart({
   market,
   symbol,
@@ -518,6 +537,7 @@ function PriceChart({
   const [hoverPt, setHoverPt] = useState<DrawPt | null>(null);
   const [drawTick, setDrawTick] = useState(0);
   const [selId, setSelId] = useState<number | null>(null);
+  const [hoverId, setHoverId] = useState<number | null>(null);
   const [treeOpen, setTreeOpen] = useState(false);
   const [magnetLocal, setMagnetLocal] = useState(false);
   const [box, setBox] = useState({ w: 0, h: 0 });
@@ -542,6 +562,15 @@ function PriceChart({
     id: number;
   } | null>(null);
   const selIdRef = useRef<number | null>(null);
+  const hoverIdRef = useRef<number | null>(null);
+  /** press-drag-release draw (TradingView-style) for 2-click tools */
+  const dragDrawRef = useRef<{ start: DrawPt; base: DrawPt[]; moved: boolean } | null>(null);
+  const lastPathRef = useRef<{ t: number; pt: DrawPt } | null>(null);
+  const setHover = (id: number | null) => {
+    if (hoverIdRef.current === id) return;
+    hoverIdRef.current = id;
+    setHoverId(id);
+  };
   const onDrawingsChangeRef = useRef(onDrawingsChange);
   const magnetOn = magnet ?? magnetLocal;
   const setMagnet = (v: boolean) => {
@@ -1294,13 +1323,22 @@ function PriceChart({
     if (!showTools) return;
     const chart = chartRef.current;
     if (!chart) return;
-    const h = () => setDrawTick((t) => t + 1);
+    // coalesce pan/zoom ticks to one render per frame (both subscriptions fire)
+    let raf = 0;
+    const h = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        setDrawTick((t) => t + 1);
+      });
+    };
     const ts = chart.timeScale();
     ts.subscribeVisibleTimeRangeChange(h);
     ts.subscribeVisibleLogicalRangeChange(h);
     return () => {
       ts.unsubscribeVisibleTimeRangeChange(h);
       ts.unsubscribeVisibleLogicalRangeChange(h);
+      if (raf) cancelAnimationFrame(raf);
     };
   }, [showTools]);
 
@@ -1311,6 +1349,9 @@ function PriceChart({
     setHoverPt(null);
     setSelId(null);
     setTool("cursor");
+    setHover(null);
+    dragDrawRef.current = null;
+    lastPathRef.current = null;
     histRef.current = [];
     redoRef.current = [];
     setHistLen(0);
@@ -1319,7 +1360,8 @@ function PriceChart({
 
   // controlled drawings: adopt parent state (workspace restore / symbol switch)
   useEffect(() => {
-    if (initialDrawings) setDrawings(initialDrawings);
+    if (!initialDrawings) return;
+    setDrawings((prev) => (sameDrawings(prev, initialDrawings) ? prev : initialDrawings));
   }, [initialDrawings]);
 
   // lift every local drawing change to the parent for persistence
@@ -1327,7 +1369,9 @@ function PriceChart({
     onDrawingsChangeRef.current = onDrawingsChange;
   }, [onDrawingsChange]);
   useEffect(() => {
-    onDrawingsChangeRef.current?.(drawings);
+    // coalesce rapid drag updates to one parent sync per frame
+    const raf = requestAnimationFrame(() => onDrawingsChangeRef.current?.(drawings));
+    return () => cancelAnimationFrame(raf);
   }, [drawings]);
 
   // keep a render-fresh mirror for window-level drag handlers
@@ -1353,6 +1397,8 @@ function PriceChart({
         setPending([]);
         setHoverPt(null);
         setSelId(null);
+        setTool("cursor");
+        dragDrawRef.current = null;
         return;
       }
       if ((e.key === "Delete" || e.key === "Backspace") && selIdRef.current != null) {
@@ -1388,6 +1434,37 @@ function PriceChart({
     ro.observe(el);
     setBox({ w: el.clientWidth, h: el.clientHeight });
     return () => ro.disconnect();
+  }, [showTools]);
+
+  // clear stale hover whenever the tool changes
+  useEffect(() => {
+    setHover(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tool]);
+
+  // pointer cursor while hovering (cursor tool) + wheel zoom must keep working
+  // while a drawing tool is active: forward wheel events to the chart element
+  useEffect(() => {
+    const el = chartRef.current?.chartElement();
+    if (el) el.style.cursor = hoverId != null && tool === "cursor" ? "pointer" : "";
+    return () => {
+      if (el) el.style.cursor = "";
+    };
+  }, [hoverId, tool]);
+
+  useEffect(() => {
+    if (!showTools) return;
+    const el = drawOverlayRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      const chartEl = chartRef.current?.chartElement();
+      if (!chartEl) return;
+      e.preventDefault();
+      e.stopPropagation();
+      chartEl.dispatchEvent(new WheelEvent("wheel", e));
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
   }, [showTools]);
 
   // close the alert context menu on outside click / Esc
@@ -1779,7 +1856,7 @@ function PriceChart({
     setSelId(dr.id);
     setPending([]);
     setHoverPt(null);
-    setTool("cursor");
+    // TradingView keeps the tool active after drawing (Esc / cursor icon exits)
   };
 
   const distToSeg = (
@@ -1996,6 +2073,26 @@ function PriceChart({
     });
   };
 
+  /** commit a click/drag sequence once it reaches the tool's point count */
+  const finishTwoPlus = (
+    t: Exclude<Tool, "cursor" | "crosshair">,
+    points: DrawPt[],
+  ): boolean => {
+    const meta = TOOL_META[t];
+    if (typeof meta.clicks !== "number" || points.length < meta.clicks) return false;
+    if (t === "channel" && points.length === 2) {
+      const off = points[1].price - points[0].price || points[0].price * 0.01;
+      commitDrawing(t, [
+        points[0],
+        points[1],
+        { time: points[1].time, price: points[1].price + off },
+      ]);
+      return true;
+    }
+    commitDrawing(t, points);
+    return true;
+  };
+
   const onOverlayClick = (e: React.MouseEvent) => {
     if (!drawingActive) return;
     const raw = fromPointer(e);
@@ -2006,16 +2103,28 @@ function PriceChart({
       if (tool === "text" || tool === "note") {
         const text = window.prompt(tool === "text" ? "Text" : "Note");
         if (text) commitDrawing(tool, [pt], text);
-        else {
-          setTool("cursor");
-          setPending([]);
-        }
+        else setPending([]);
         return;
       }
       commitDrawing(tool, [pt]);
       return;
     }
     if (meta.clicks === "path") {
+      const now = performance.now();
+      const last = lastPathRef.current;
+      lastPathRef.current = { t: now, pt };
+      const la = last ? toXY(last.pt) : null;
+      const lb = toXY(pt);
+      const isDbl =
+        !!last &&
+        now - last.t < 400 &&
+        la != null &&
+        lb != null &&
+        Math.hypot(la.x - lb.x, la.y - lb.y) < 6;
+      if (isDbl && pending.length >= 2) {
+        commitDrawing("path", pending);
+        return;
+      }
       const next = [...pending, pt];
       setPending(next);
       if (next.length >= 3) {
@@ -2025,30 +2134,25 @@ function PriceChart({
       }
       return;
     }
-    if (typeof meta.clicks === "number") {
-      const next = [...pending, pt];
-      if (next.length >= meta.clicks) {
-        let points = next;
-        if (tool === "channel" && points.length === 2) {
-          const off = points[1].price - points[0].price || points[0].price * 0.01;
-          points = [
-            points[0],
-            points[1],
-            { time: points[1].time, price: points[1].price + off },
-          ];
-        }
-        commitDrawing(tool, points);
-      } else {
-        setPending(next);
-      }
-    }
+    // numeric clicks >= 2 are handled by mouse-down/move/up (click + drag) below
   };
 
   const onOverlayDown = (e: React.MouseEvent) => {
-    if (tool !== "brush" && tool !== "highlight") return;
+    if (!drawingActive || e.button !== 0) return;
+    const meta = TOOL_META[tool];
     const raw = fromPointer(e);
     if (!raw) return;
-    setPending([applySnap(raw)]);
+    const pt = applySnap(raw);
+    if (tool === "brush" || tool === "highlight") {
+      setPending([pt]);
+      return;
+    }
+    // TradingView-style press-drag-release for 2-click tools
+    if (typeof meta.clicks === "number" && meta.clicks >= 2) {
+      e.preventDefault();
+      dragDrawRef.current = { start: pt, base: pending, moved: false };
+      if (pending.length === 0) setPending([pt]);
+    }
   };
 
   const onOverlayMove = (e: React.MouseEvent) => {
@@ -2057,19 +2161,40 @@ function PriceChart({
     if (!raw) return;
     const pt = applySnap(raw);
     setHoverPt(pt);
+    const d = dragDrawRef.current;
+    if (d && !d.moved) {
+      const a = toXY(d.start);
+      const b = toXY(pt);
+      if (a && b && Math.hypot(a.x - b.x, a.y - b.y) > 4) d.moved = true;
+    }
     if ((tool === "brush" || tool === "highlight") && pending.length > 0) {
       const lastPt = pending[pending.length - 1];
       if (lastPt && lastPt.time !== pt.time) setPending((p) => [...p, pt]);
     }
   };
 
-  const onOverlayUp = () => {
-    if (tool !== "brush" && tool !== "highlight") return;
-    if (pending.length < 2) {
-      setPending([]);
+  const onOverlayUp = (e: React.MouseEvent) => {
+    if (tool === "brush" || tool === "highlight") {
+      if (pending.length < 2) setPending([]);
+      else commitDrawing(tool, pending);
       return;
     }
-    commitDrawing(tool, pending);
+    const d = dragDrawRef.current;
+    if (!d) return;
+    dragDrawRef.current = null;
+    const meta = TOOL_META[tool];
+    if (typeof meta.clicks !== "number" || meta.clicks < 2) return;
+    const raw = fromPointer(e);
+    const end = raw ? applySnap(raw) : hoverPt;
+    const pts: DrawPt[] =
+      d.moved && end
+        ? d.base.length > 0
+          ? [...d.base, end]
+          : [d.start, end]
+        : [...d.base, d.start];
+    if (finishTwoPlus(tool as Exclude<Tool, "cursor" | "crosshair">, pts)) return;
+    // still collecting points (3-click tools) — keep the sequence
+    if (!(d.base.length === 0 && !d.moved)) setPending(pts);
   };
 
   // ------------------------- cursor tool: select / move / resize via window
@@ -2105,7 +2230,23 @@ function PriceChart({
     };
     const onMove = (e: MouseEvent) => {
       const d = dragRef.current;
-      if (!d || tool !== "cursor") return;
+      if (!d || tool !== "cursor") {
+        // hover highlight under the pointer (cursor tool, not dragging)
+        if (tool === "cursor" && !d) {
+          const el0 = drawOverlayRef.current;
+          if (el0) {
+            const rect0 = el0.getBoundingClientRect();
+            const hx = e.clientX - rect0.left;
+            const hy = e.clientY - rect0.top;
+            if (hx < 0 || hy < 0 || hx > rect0.width || hy > rect0.height) setHover(null);
+            else {
+              const hit0 = hitTest(hx, hy);
+              setHover(hit0 ? hit0.id : null);
+            }
+          }
+        }
+        return;
+      }
       const raw = fromMouseEvent(e);
       if (!raw) return;
       const ptr = applySnap(raw);
@@ -2288,7 +2429,8 @@ function PriceChart({
     if (dr.hidden) return null;
     const color = dr.color ?? DEFAULT_COLOR[dr.type] ?? "#d4af37";
     /** effective stroke width: user override or the renderer's default */
-    const sw = (def: number) => dr.width ?? def;
+    const sw = (def: number) =>
+      (dr.width ?? def) + (hoverId === dr.id && selId !== dr.id ? 1 : 0);
     const p = dr.points;
     const xy = p.length ? toXY(p[0]) : null;
 
@@ -2635,6 +2777,9 @@ function PriceChart({
   const previewPts =
     drawingActive && pending.length > 0 && hoverPt ? [...pending, hoverPt] : [];
   const selDrawing = selId != null ? drawings.find((d) => d.id === selId) : null;
+  const activeDr =
+    selDrawing ??
+    (hoverId != null ? (drawings.find((d) => d.id === hoverId) ?? null) : null);
   const legendBar = hoverLegend ?? lastLegend;
   const legendChange = legendBar && legendBar.open ? legendBar.close - legendBar.open : 0;
   const legendPct = legendBar && legendBar.open ? (legendChange / legendBar.open) * 100 : 0;
@@ -3097,7 +3242,7 @@ function PriceChart({
         {/* drawings */}
         {showTools && (
           <svg
-            key={drawTick}
+            data-draw-tick={drawTick}
             className="pointer-events-none absolute inset-0 z-[5] h-full w-full"
             aria-hidden
           >
@@ -3135,9 +3280,9 @@ function PriceChart({
               );
             })}
             {drawings.map(renderDrawing)}
-            {selDrawing && !selDrawing.hidden && (
+            {activeDr && !activeDr.hidden && (
               <g>
-                {selDrawing.points.map((pt, i) => {
+                {activeDr.points.map((pt, i) => {
                   const c = toXY(pt);
                   if (!c) return null;
                   return (
@@ -3172,12 +3317,25 @@ function PriceChart({
             onMouseLeave={
               drawingActive
                 ? () => {
+                    const hp = hoverPt;
                     setHoverPt(null);
-                    if (
-                      (tool === "brush" || tool === "highlight") &&
-                      pending.length >= 2
-                    ) {
-                      commitDrawing(tool, pending);
+                    if (tool === "brush" || tool === "highlight") {
+                      if (pending.length >= 2) commitDrawing(tool, pending);
+                      else setPending([]);
+                      return;
+                    }
+                    const d = dragDrawRef.current;
+                    if (!d) return;
+                    dragDrawRef.current = null;
+                    const meta = TOOL_META[tool];
+                    const clicks = typeof meta.clicks === "number" ? meta.clicks : 2;
+                    if (d.moved && hp) {
+                      const pts = d.base.length > 0 ? [...d.base, hp] : [d.start, hp];
+                      if (pts.length >= clicks)
+                        finishTwoPlus(tool as Exclude<Tool, "cursor" | "crosshair">, pts);
+                      else setPending(pts);
+                    } else if (!d.moved && d.base.length > 0) {
+                      setPending([...d.base, d.start]);
                     }
                   }
                 : undefined

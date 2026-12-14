@@ -3,6 +3,7 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import PriceChart, {
+  sameDrawings,
   timeframeSeconds,
   type ApiHandle,
   type ChartStatus,
@@ -264,7 +265,7 @@ function ChartInner() {
     setDrawingsByPane((prev) => {
       const next = [...prev];
       while (next.length <= i) next.push(EMPTY_DRAWINGS);
-      if (next[i] === d) return prev;
+      if (sameDrawings(next[i] ?? [], d)) return prev;
       next[i] = d;
       return next;
     });

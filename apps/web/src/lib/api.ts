@@ -39,16 +39,6 @@ async function request<T>(
   let bearer: string | null = null;
   if (options.auth !== false) {
     bearer = await getAccessToken();
-    if (!bearer) {
-      // Session cookies can still be hydrating on first paint — short retries
-      // avoid a false "session expired" bounce for a valid session.
-      await new Promise((r) => setTimeout(r, 350));
-      bearer = await getAccessToken();
-      if (!bearer) {
-        await new Promise((r) => setTimeout(r, 1_000));
-        bearer = await getAccessToken();
-      }
-    }
     if (bearer) headers["Authorization"] = `Bearer ${bearer}`;
   }
 

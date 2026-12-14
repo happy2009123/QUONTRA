@@ -329,6 +329,23 @@ function ChartInner() {
   );
 
   // ------------------------------------------------------ symbol search (/)
+  // global catalog: search every market at once (TradingView-style)
+  const [allInstruments, setAllInstruments] = useState<Instrument[]>([]);
+  useEffect(() => {
+    let alive = true;
+    const markets: Market[] = ["crypto", "india", "forex", "indices"];
+    Promise.all(markets.map((m) => fetchInstrumentsCached(m)))
+      .then((rs) => {
+        if (alive) setAllInstruments(rs.flatMap((r) => r.instruments));
+      })
+      .catch(() => {
+        if (alive) setAllInstruments([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
   useEffect(() => {
     const q = symQuery.trim().toLowerCase();
     if (!q) {
@@ -337,26 +354,24 @@ function ChartInner() {
     }
     let alive = true;
     const t = window.setTimeout(() => {
-      void fetchInstrumentsCached(market)
-        .then((r) => {
-          if (!alive) return;
-          setSymResults(
-            r.instruments.filter(
-              (i) =>
-                i.symbol.toLowerCase().includes(q) ||
-                i.display.toLowerCase().includes(q),
-            ),
-          );
-        })
-        .catch(() => {
-          if (alive) setSymResults([]);
-        });
-    }, 150);
+      if (!alive) return;
+      const hits = allInstruments.filter(
+        (i) =>
+          i.symbol.toLowerCase().includes(q) ||
+          i.display.toLowerCase().includes(q),
+      );
+      // current market's symbols first
+      hits.sort(
+        (a, b) =>
+          (a.market === market ? 0 : 1) - (b.market === market ? 0 : 1),
+      );
+      setSymResults(hits);
+    }, 80);
     return () => {
       alive = false;
       window.clearTimeout(t);
     };
-  }, [symQuery, market]);
+  }, [symQuery, allInstruments, market]);
 
   const pickSymbol = useCallback(
     (ins: Instrument) => {
@@ -781,15 +796,15 @@ function ChartInner() {
                   setSymQuery("");
                 }
               }}
-              placeholder="Search symbol…  /"
+              placeholder="Search all markets…  /"
               className={`${inputCls} w-44 py-1.5 text-xs`}
-              title="Symbol search (/)"
+              title="Symbol search — all markets (/)"
             />
             {symOpen && symQuery.trim() !== "" && (
-              <div className="absolute left-0 top-full z-40 mt-1 max-h-64 w-64 overflow-y-auto rounded-lg border border-border bg-panel shadow-xl">
+              <div className="absolute left-0 top-full z-40 mt-1 max-h-64 w-72 overflow-y-auto rounded-lg border border-border bg-panel shadow-xl">
                 {symResults.length === 0 && (
                   <div className="px-2 py-2 text-[11px] text-muted">
-                    No matches in {market}
+                    No matches in any market
                   </div>
                 )}
                 {symResults.slice(0, 12).map((ins) => (

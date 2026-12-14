@@ -601,6 +601,7 @@ function PriceChart({
     candleCount: 0,
   });
   const [fullscreen, setFullscreen] = useState(false);
+  const [atEdge, setAtEdge] = useState(true);
   const lastCandleRef = useRef<LastCandle | null>(null);
 
   const publishLast = useCallback((c: LastCandle | null) => {
@@ -1101,6 +1102,7 @@ function PriceChart({
       if (chart) {
         if (mode === "fit" || mode === "restore") {
           chart.timeScale().fitContent();
+          setAtEdge(true);
         } else if (mode === "follow" && shown.length > 0) {
           try {
             chart.timeScale().setVisibleLogicalRange({
@@ -1267,6 +1269,21 @@ function PriceChart({
       if (!range) return;
       // near the left edge → fetch the previous page of history
       if (range.from <= 30) void loadOlderRef.current();
+    };
+    ts.subscribeVisibleLogicalRangeChange(handler);
+    return () => ts.unsubscribeVisibleLogicalRangeChange(handler);
+  }, []);
+
+  // TV-style "go to realtime": show a jump button when scrolled away from the live edge
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const ts = chart.timeScale();
+    const handler = (range: LogicalRange | null) => {
+      if (!range) return;
+      const dataLen = candlesRef.current.length;
+      if (dataLen === 0) return;
+      setAtEdge(range.to >= dataLen - 1);
     };
     ts.subscribeVisibleLogicalRangeChange(handler);
     return () => ts.unsubscribeVisibleLogicalRangeChange(handler);
@@ -2832,6 +2849,25 @@ function PriceChart({
               )}
             </button>
           </div>
+        )}
+
+        {/* TV-style "jump to realtime" pill when scrolled back in history */}
+        {showLegend && !atEdge && replayTo == null && (
+          <button
+            type="button"
+            onClick={() => {
+              try {
+                chartRef.current?.timeScale().scrollToRealTime();
+              } catch {
+                /* chart not ready */
+              }
+              setAtEdge(true);
+            }}
+            className="absolute bottom-7 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-gold/50 bg-panel/95 px-3 py-1.5 text-[11px] font-medium text-gold shadow-lg backdrop-blur transition-colors hover:bg-gold/10"
+          >
+            Go to realtime
+            <span aria-hidden>→</span>
+          </button>
         )}
 
         {/* drawing toolbar */}

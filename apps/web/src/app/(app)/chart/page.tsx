@@ -44,8 +44,27 @@ type WorkspaceSettings = {
   countdown?: boolean;
   grid?: boolean;
   volume?: boolean;
-  magnet?: boolean;
+  /** legacy boolean = on/off; new builds store tri-state 0 | 1 | 2 */
+  magnet?: boolean | 0 | 1 | 2;
 };
+
+const HELP_ROWS: [string, string][] = [
+  ["[ ]", "Prev / next timeframe"],
+  ["Shift+1 / 2 / 4", "Layout 1 / 2 / 4 charts"],
+  ["/", "Symbol search"],
+  ["a", "Run AI analysis"],
+  ["m", "Magnet off → normal → strong"],
+  ["g", "Toggle grid"],
+  ["r", "Reset replay (in replay)"],
+  ["Esc", "Exit tool / deselect"],
+  ["Del", "Remove selected drawing"],
+  ["Ctrl+Z", "Undo drawing"],
+  ["Ctrl+Shift+Z", "Redo drawing"],
+  ["Ctrl+C / V", "Copy / paste drawing"],
+  ["Double-click", "Edit text drawing"],
+  ["Right-click", "Drawing menu (style, lock…)"],
+  ["?", "This help"],
+];
 type WorkspaceDoc = {
   v: number;
   chartType?: ChartType;
@@ -123,7 +142,8 @@ function ChartInner() {
   const [showGrid, setShowGrid] = useState(true);
   const [showVolume, setShowVolume] = useState(true);
   const [gearOpen, setGearOpen] = useState(false);
-  const [magnet, setMagnet] = useState(false);
+  const [magnet, setMagnet] = useState<0 | 1 | 2>(0);
+  const [helpOpen, setHelpOpen] = useState(false);
   const [drawingsByPane, setDrawingsByPane] = useState<Drawing[][]>([]);
   const [alerts, setAlerts] = useState<Alert[]>([]);
   const [symQuery, setSymQuery] = useState("");
@@ -207,7 +227,10 @@ function ChartInner() {
         setShowCountdown(doc.settings.countdown ?? true);
         setShowGrid(doc.settings.grid ?? true);
         setShowVolume(doc.settings.volume ?? true);
-        setMagnet(doc.settings.magnet ?? false);
+        {
+          const m = doc.settings.magnet;
+          setMagnet(typeof m === "number" ? (m as 0 | 1 | 2) : m ? 1 : 0);
+        }
       }
       if (Array.isArray(doc.indicators)) setIndByPane(doc.indicators);
       setDrawingsByPane(
@@ -708,7 +731,15 @@ function ChartInner() {
       )
         return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
-      if (document.querySelector("[data-palette-overlay]")) return;
+      if (document.querySelector("[data-palette-overlay]")) {
+        if (e.key === "Escape" || e.key === "?") setHelpOpen(false);
+        return;
+      }
+      if (e.key === "?") {
+        e.preventDefault();
+        setHelpOpen((o) => !o);
+        return;
+      }
       const ctx = keyCtxRef.current;
       if (e.key === "[") {
         const idx = ALL_TF.indexOf(ctx.timeframe);
@@ -744,7 +775,7 @@ function ChartInner() {
       } else if (e.key === "a" || e.key === "A") {
         void ctx.analyze();
       } else if (e.key === "m" || e.key === "M") {
-        setMagnet((v) => !v);
+        setMagnet((v) => ((v + 1) % 3) as 0 | 1 | 2);
       } else if (e.key === "g" || e.key === "G") {
         setShowGrid((v) => !v);
       }
@@ -752,6 +783,16 @@ function ChartInner() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+
+  // Esc closes the shortcut-help overlay
+  useEffect(() => {
+    if (!helpOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setHelpOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [helpOpen]);
 
   const gridCls =
     layout === 1
@@ -1012,7 +1053,7 @@ function ChartInner() {
           <span className="ml-auto hidden text-[11px] text-muted sm:block">
             {layout > 1
               ? "crosshairs synced · click a pane to target it"
-              : "[ ] timeframe · Shift+1/2/4 · / search · a analyze · m magnet"}
+              : "[ ] timeframe · Shift+1/2/4 · / search · a analyze · m magnet · ? help"}
           </span>
         </div>
 
@@ -1137,6 +1178,41 @@ function ChartInner() {
           </div>
         </div>
       </div>
+
+      {/* keyboard shortcuts help (TV-style ? overlay) */}
+      {helpOpen && (
+        <div
+          data-palette-overlay
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+          onClick={() => setHelpOpen(false)}
+        >
+          <div
+            className="w-full max-w-lg rounded-lg border border-border bg-panel p-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-text">Keyboard shortcuts</h3>
+              <button
+                type="button"
+                onClick={() => setHelpOpen(false)}
+                className="rounded p-1 text-muted hover:bg-panel-2 hover:text-text"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="grid gap-x-6 gap-y-1.5 text-[11px] sm:grid-cols-2">
+              {HELP_ROWS.map(([k, d]) => (
+                <div key={k} className="flex items-center justify-between gap-3">
+                  <span className="text-muted">{d}</span>
+                  <kbd className="rounded border border-border bg-panel-2 px-1.5 py-0.5 font-mono text-[10px] text-text">
+                    {k}
+                  </kbd>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
 
       <IndicatorDialog
         open={indOpen}

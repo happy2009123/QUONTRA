@@ -36,6 +36,7 @@ import {
   CalendarRange,
   Camera,
   Circle,
+  Copy,
   Crosshair,
   Eye,
   EyeOff,
@@ -43,6 +44,7 @@ import {
   Layers,
   List,
   ListOrdered,
+  Lock,
   Magnet,
   Maximize2,
   Minimize2,
@@ -50,6 +52,7 @@ import {
   MousePointer2,
   MoreVertical,
   MoveRight,
+  Pencil,
   Redo2,
   RotateCcw,
   Ruler,
@@ -62,6 +65,7 @@ import {
   Triangle,
   Type,
   Undo2,
+  Unlock,
   X,
   ZoomIn,
   ZoomOut,
@@ -274,9 +278,9 @@ interface Props {
   /** controlled drawings (parents persist per workspace); omitted = fully local */
   initialDrawings?: Drawing[];
   onDrawingsChange?: (d: Drawing[]) => void;
-  /** magnet mode (snap to candle OHLC) — controlled when provided */
-  magnet?: boolean;
-  onMagnetChange?: (v: boolean) => void;
+  /** magnet snap mode: 0 off, 1 normal (8px), 2 strong (16px) — controlled when provided */
+  magnet?: 0 | 1 | 2;
+  onMagnetChange?: (v: 0 | 1 | 2) => void;
   /** active alerts for this symbol → rendered as dashed price lines */
   alerts?: { id: string; price: number; condition: "above" | "below" }[];
   /** right-click "create alert" handler — enables the chart context menu */
@@ -323,6 +327,8 @@ export interface Drawing {
   color?: string;
   width?: number;
   hidden?: boolean;
+  /** locked drawings select but cannot be dragged / resized */
+  locked?: boolean;
 }
 
 interface ToolMeta {
@@ -412,6 +418,7 @@ export function sameDrawings(a: Drawing[], b: Drawing[]): boolean {
       d.color === o.color &&
       d.width === o.width &&
       d.hidden === o.hidden &&
+      d.locked === o.locked &&
       d.points.length === o.points.length &&
       d.points.every((p, j) => p.time === o.points[j].time && p.price === o.points[j].price)
     );
@@ -539,13 +546,15 @@ function PriceChart({
   const [selId, setSelId] = useState<number | null>(null);
   const [hoverId, setHoverId] = useState<number | null>(null);
   const [treeOpen, setTreeOpen] = useState(false);
-  const [magnetLocal, setMagnetLocal] = useState(false);
+  const [magnetLocal, setMagnetLocal] = useState<0 | 1 | 2>(0);
   const [box, setBox] = useState({ w: 0, h: 0 });
   const [ctxMenu, setCtxMenu] = useState<{
     x: number;
     y: number;
     price: number;
   } | null>(null);
+  /** right-click menu for a drawing (TV-style: style / lock / clone / alert) */
+  const [drawMenu, setDrawMenu] = useState<{ x: number; y: number; id: number } | null>(null);
   const drawOverlayRef = useRef<HTMLDivElement>(null);
   const nextDrawIdRef = useRef(1);
   const histRef = useRef<Drawing[][]>([]);
@@ -563,6 +572,10 @@ function PriceChart({
   } | null>(null);
   const selIdRef = useRef<number | null>(null);
   const hoverIdRef = useRef<number | null>(null);
+  /** Ctrl+C / Ctrl+V clipboard for drawings */
+  const clipboardRef = useRef<Drawing | null>(null);
+  /** last color/width used per tool (TradingView-style memory) */
+  const lastStyleRef = useRef<Partial<Record<Drawing["type"], { color?: string; width?: number }>>>({});
   /** press-drag-release draw (TradingView-style) for 2-click tools */
   const dragDrawRef = useRef<{ start: DrawPt; base: DrawPt[]; moved: boolean } | null>(null);
   const lastPathRef = useRef<{ t: number; pt: DrawPt } | null>(null);
@@ -572,8 +585,9 @@ function PriceChart({
     setHoverId(id);
   };
   const onDrawingsChangeRef = useRef(onDrawingsChange);
+  /** 0 = off, 1 = normal snap, 2 = strong snap (TV-style tri-state) */
   const magnetOn = magnet ?? magnetLocal;
-  const setMagnet = (v: boolean) => {
+  const setMagnet = (v: 0 | 1 | 2) => {
     if (onMagnetChange) onMagnetChange(v);
     else setMagnetLocal(v);
   };
@@ -612,12 +626,33 @@ function PriceChart({
 
   const updateDrawing = (id: number, patch: Partial<Drawing>) => {
     pushHistory(drawingsRef.current);
+    // remember style edits per tool — next drawing of that type inherits them
+    const cur = drawingsRef.current.find((x) => x.id === id);
+    if (cur && (patch.color != null || patch.width != null)) {
+      lastStyleRef.current[cur.type] = {
+        color: patch.color ?? lastStyleRef.current[cur.type]?.color,
+        width: patch.width ?? lastStyleRef.current[cur.type]?.width,
+      };
+    }
     setDrawings((list) => list.map((x) => (x.id === id ? { ...x, ...patch } : x)));
   };
   const deleteDrawing = (id: number) => {
     pushHistory(drawingsRef.current);
     setDrawings((list) => list.filter((x) => x.id !== id));
     if (selId === id) setSelId(null);
+  };
+  /** duplicate a drawing (context-menu Clone / Ctrl+V) with a small offset */
+  const pasteDrawing = (src: Drawing) => {
+    pushHistory(drawingsRef.current);
+    const dr: Drawing = {
+      ...src,
+      id: nextDrawIdRef.current++,
+      points: src.points.map((p) => ({ time: p.time + 600, price: p.price * 1.01 })),
+    };
+    const next = [...drawingsRef.current, dr];
+    drawingsRef.current = next;
+    setDrawings(next);
+    setSelId(dr.id);
   };
 
   const [status, setStatus] = useState<ChartStatus>({
@@ -1398,6 +1433,7 @@ function PriceChart({
         setHoverPt(null);
         setSelId(null);
         setTool("cursor");
+        setDrawMenu(null);
         dragDrawRef.current = null;
         return;
       }
@@ -1410,6 +1446,16 @@ function PriceChart({
         return;
       }
       const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === "c" && selIdRef.current != null) {
+        const src = drawingsRef.current.find((d) => d.id === selIdRef.current);
+        if (src) clipboardRef.current = src;
+        return;
+      }
+      if (mod && e.key.toLowerCase() === "v" && clipboardRef.current) {
+        e.preventDefault();
+        pasteDrawing(clipboardRef.current);
+        return;
+      }
       if (mod && e.key.toLowerCase() === "z" && e.shiftKey) {
         e.preventDefault();
         redo();
@@ -1467,15 +1513,19 @@ function PriceChart({
     return () => el.removeEventListener("wheel", onWheel);
   }, [showTools]);
 
-  // close the alert context menu on outside click / Esc
+  // close context menus on outside click / Esc
   useEffect(() => {
-    if (!ctxMenu) return;
+    if (!ctxMenu && !drawMenu) return;
     const close = (e: MouseEvent) => {
       if ((e.target as HTMLElement).closest("[data-ctx-menu]")) return;
       setCtxMenu(null);
+      setDrawMenu(null);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setCtxMenu(null);
+      if (e.key === "Escape") {
+        setCtxMenu(null);
+        setDrawMenu(null);
+      }
     };
     window.addEventListener("mousedown", close);
     window.addEventListener("keydown", onKey);
@@ -1483,7 +1533,7 @@ function PriceChart({
       window.removeEventListener("mousedown", close);
       window.removeEventListener("keydown", onKey);
     };
-  }, [ctxMenu]);
+  }, [ctxMenu, drawMenu]);
 
   // ------------------------------------------------- grid / volume toggles
   useEffect(() => {
@@ -1811,7 +1861,7 @@ function PriceChart({
   const fromPointer = (e: React.MouseEvent): DrawPt | null => fromMouseEvent(e);
 
   /** snap to the nearest candle OHLC when the pointer is within 8px (magnet) */
-  const snapPt = (pt: DrawPt): DrawPt => {
+  const snapPt = (pt: DrawPt, radius: number): DrawPt => {
     const candles = candlesRef.current;
     if (!candles.length || !api) return pt;
     const tf = timeframeSeconds(timeframe);
@@ -1830,7 +1880,7 @@ function PriceChart({
     const y0 = api.series.priceToCoordinate(pt.price);
     if (y0 == null) return pt;
     let bp = pt.price;
-    let bd = 8;
+    let bd = radius;
     for (const c of [cand.open, cand.high, cand.low, cand.close]) {
       const y = api.series.priceToCoordinate(c);
       if (y == null) continue;
@@ -1840,16 +1890,20 @@ function PriceChart({
         bp = c;
       }
     }
-    if (bd >= 8) return pt;
+    if (bd >= radius) return pt;
     return { time: cand.time, price: bp };
   };
 
-  const applySnap = (pt: DrawPt): DrawPt => (magnetOn ? snapPt(pt) : pt);
+  const applySnap = (pt: DrawPt): DrawPt =>
+    magnetOn > 0 ? snapPt(pt, magnetOn === 2 ? 16 : 8) : pt;
 
   const commitDrawing = (type: Drawing["type"], points: DrawPt[], text?: string) => {
     pushHistory(drawingsRef.current);
     const dr: Drawing = { id: nextDrawIdRef.current++, type, points };
     if (text != null) dr.text = text;
+    const st = lastStyleRef.current[type];
+    if (st?.color) dr.color = st.color;
+    if (st?.width) dr.width = st.width;
     const next = [...drawingsRef.current, dr];
     drawingsRef.current = next;
     setDrawings(next);
@@ -2060,17 +2114,60 @@ function PriceChart({
 
   const drawingActive = tool !== "cursor" && tool !== "crosshair";
 
-  /** right-click → alert context menu at the cursor price */
+  /** Edit-text action used by the drawing context menu (named so the handler stays pure for lint) */
+  const editDrawingText = (dr: Drawing) => {
+    const t = window.prompt("Edit text", dr.text ?? "");
+    if (t != null) updateDrawing(dr.id, { text: t });
+    setDrawMenu(null);
+  };
+
+  /** right-click: drawing menu when over a drawing, alert menu otherwise */
   const onCtxMenu = (e: React.MouseEvent) => {
+    const el = drawOverlayRef.current;
+    if (el) {
+      const rect = el.getBoundingClientRect();
+      const hit = hitTest(e.clientX - rect.left, e.clientY - rect.top);
+      if (hit) {
+        e.preventDefault();
+        setSelId(hit.id);
+        setCtxMenu(null);
+        setDrawMenu({
+          x: Math.max(4, Math.min(e.clientX, window.innerWidth - 250)),
+          y: Math.max(4, Math.min(e.clientY, window.innerHeight - 340)),
+          id: hit.id,
+        });
+        return;
+      }
+    }
     if (!onRequestAlert) return;
     const pt = fromMouseEvent(e);
     if (!pt) return;
     e.preventDefault();
+    setDrawMenu(null);
     setCtxMenu({
       x: Math.max(4, Math.min(e.clientX, window.innerWidth - 230)),
       y: Math.max(4, Math.min(e.clientY, window.innerHeight - 200)),
       price: pt.price,
     });
+  };
+
+  /** double-click a text/label/note drawing to edit it (TV behavior) */
+  const onChartDblClick = (e: React.MouseEvent) => {
+    if (!showTools) return;
+    const el = drawOverlayRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const hit = hitTest(e.clientX - rect.left, e.clientY - rect.top);
+    if (!hit) return;
+    const dr = drawingsRef.current.find((d) => d.id === hit.id);
+    if (!dr) return;
+    if (dr.type === "text" || dr.type === "label" || dr.type === "note") {
+      const t = window.prompt("Edit text", dr.text ?? "");
+      if (t != null) updateDrawing(dr.id, { text: t });
+    } else {
+      setSelId(dr.id);
+      setTool("cursor");
+    }
   };
 
   /** commit a click/drag sequence once it reaches the tool's point count */
@@ -2219,6 +2316,7 @@ function PriceChart({
       const dr = drawingsRef.current.find((d) => d.id === hit.id);
       const raw = fromMouseEvent(e);
       if (!dr || !raw) return;
+      if (dr.locked) return; // locked drawings select but never move
       dragRef.current = {
         mode: hit.kind === "anchor" ? "anchor" : "move",
         anchorIdx: hit.idx,
@@ -2792,7 +2890,8 @@ function PriceChart({
   return (
     <div
       className="flex h-full min-h-0 flex-col rounded-lg border border-border bg-panel"
-      onContextMenu={onRequestAlert ? onCtxMenu : undefined}
+      onContextMenu={onCtxMenu}
+      onDoubleClick={onChartDblClick}
     >
       {/* header */}
       {!hideHeader && (
@@ -3048,10 +3147,16 @@ function PriceChart({
             <div className="my-1 border-t border-border" />
             <button
               type="button"
-              title={magnetOn ? "Magnet: on (snap to OHLC)" : "Magnet: off"}
-              onClick={() => setMagnet(!magnetOn)}
+              title={
+                magnetOn === 0
+                  ? "Magnet: off"
+                  : magnetOn === 1
+                    ? "Magnet: normal (8px snap)"
+                    : "Magnet: strong (16px snap)"
+              }
+              onClick={() => setMagnet(((magnetOn + 1) % 3) as 0 | 1 | 2)}
               className={`rounded p-1.5 transition-colors ${
-                magnetOn
+                magnetOn > 0
                   ? "bg-gold/20 text-gold"
                   : "text-muted/80 hover:bg-panel-2 hover:text-text"
               }`}
@@ -3154,6 +3259,21 @@ function PriceChart({
                     <Eye className="h-3 w-3" strokeWidth={1.75} />
                   )}
                 </button>
+                <button
+                  type="button"
+                  title={dr.locked ? "Unlock drawing" : "Lock drawing"}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    updateDrawing(dr.id, { locked: !dr.locked });
+                  }}
+                  className={`rounded p-0.5 hover:bg-panel ${dr.locked ? "text-gold" : "hover:text-text"}`}
+                >
+                  {dr.locked ? (
+                    <Lock className="h-3 w-3" strokeWidth={1.75} />
+                  ) : (
+                    <Unlock className="h-3 w-3" strokeWidth={1.75} />
+                  )}
+                </button>
                 <span className="flex-1 truncate">
                   {dr.text?.slice(0, 18) ||
                     `${TOOL_META[dr.type].label}${
@@ -3220,6 +3340,18 @@ function PriceChart({
               </button>
             ))}
             <span className="h-3 w-px bg-border" />
+            <button
+              type="button"
+              title={selDrawing.locked ? "Unlock drawing" : "Lock drawing"}
+              onClick={() => updateDrawing(selDrawing.id, { locked: !selDrawing.locked })}
+              className={`rounded p-1 ${selDrawing.locked ? "text-gold" : "text-muted hover:bg-panel-2 hover:text-text"}`}
+            >
+              {selDrawing.locked ? (
+                <Lock className="h-3 w-3" strokeWidth={1.75} />
+              ) : (
+                <Unlock className="h-3 w-3" strokeWidth={1.75} />
+              )}
+            </button>
             <button
               type="button"
               title="Delete drawing"
@@ -3405,6 +3537,150 @@ function PriceChart({
                 className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-xs text-muted hover:bg-panel-2 hover:text-text"
               >
                 Copy price
+              </button>
+            </div>
+          );
+        })()}
+
+        {/* drawing context menu (TradingView-style) */}
+        {drawMenu && (() => {
+          const dr = drawings.find((d) => d.id === drawMenu.id);
+          if (!dr) return null;
+          const isText = dr.type === "text" || dr.type === "label" || dr.type === "note";
+          const itemCls =
+            "flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[11px] text-text transition-colors hover:bg-panel-2";
+          return (
+            <div
+              data-ctx-menu
+              className="fixed z-50 w-56 rounded-md border border-border bg-panel-2 py-1 shadow-xl shadow-black/60"
+              style={{ left: drawMenu.x, top: drawMenu.y }}
+            >
+              <div className="px-2.5 pb-1 pt-1 text-[9px] uppercase tracking-widest text-muted">
+                {dr.type.replace("_", " ")}
+              </div>
+              {isText && (
+                <button
+                  type="button"
+                  className={itemCls}
+                  onClick={() => editDrawingText(dr)}
+                >
+                  <Pencil size={12} className="text-muted" /> Edit text
+                </button>
+              )}
+              <div className="my-1 h-px bg-border" />
+              <div className="flex items-center gap-1.5 px-2.5 pb-1.5">
+                {STYLE_COLORS.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    title={c}
+                    className="h-4 w-4 rounded-full border border-border transition-transform hover:scale-110"
+                    style={{ backgroundColor: c }}
+                    onClick={() => {
+                      updateDrawing(dr.id, { color: c });
+                      setDrawMenu(null);
+                    }}
+                  />
+                ))}
+              </div>
+              <div className="flex items-center gap-1.5 px-2.5 pb-1.5">
+                {STYLE_WIDTHS.map((w) => (
+                  <button
+                    key={w}
+                    type="button"
+                    title={`${w}px`}
+                    className="flex h-4 w-6 items-center justify-center rounded border border-border text-[9px] text-muted transition-colors hover:border-gold hover:text-gold"
+                    onClick={() => {
+                      updateDrawing(dr.id, { width: w });
+                      setDrawMenu(null);
+                    }}
+                  >
+                    {w}
+                  </button>
+                ))}
+              </div>
+              <div className="my-1 h-px bg-border" />
+              <button
+                type="button"
+                className={itemCls}
+                onClick={() => {
+                  updateDrawing(dr.id, { locked: !dr.locked });
+                  setDrawMenu(null);
+                }}
+              >
+                {dr.locked ? (
+                  <>
+                    <Unlock size={12} className="text-muted" /> Unlock
+                  </>
+                ) : (
+                  <>
+                    <Lock size={12} className="text-muted" /> Lock
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                className={itemCls}
+                onClick={() => {
+                  pasteDrawing(dr);
+                  setDrawMenu(null);
+                }}
+              >
+                <Copy size={12} className="text-muted" /> Clone
+              </button>
+              <button
+                type="button"
+                className={itemCls}
+                onClick={() => {
+                  updateDrawing(dr.id, { hidden: !dr.hidden });
+                  setDrawMenu(null);
+                }}
+              >
+                {dr.hidden ? (
+                  <>
+                    <Eye size={12} className="text-muted" /> Show
+                  </>
+                ) : (
+                  <>
+                    <EyeOff size={12} className="text-muted" /> Hide
+                  </>
+                )}
+              </button>
+              {onRequestAlert && dr.points.length > 0 && (
+                <>
+                  <div className="my-1 h-px bg-border" />
+                  <button
+                    type="button"
+                    className={itemCls}
+                    onClick={() => {
+                      onRequestAlert(dr.points[dr.points.length - 1].price, "above");
+                      setDrawMenu(null);
+                    }}
+                  >
+                    Alert above line
+                  </button>
+                  <button
+                    type="button"
+                    className={itemCls}
+                    onClick={() => {
+                      onRequestAlert(dr.points[dr.points.length - 1].price, "below");
+                      setDrawMenu(null);
+                    }}
+                  >
+                    Alert below line
+                  </button>
+                </>
+              )}
+              <div className="my-1 h-px bg-border" />
+              <button
+                type="button"
+                className={`${itemCls} text-bear`}
+                onClick={() => {
+                  deleteDrawing(dr.id);
+                  setDrawMenu(null);
+                }}
+              >
+                Remove
               </button>
             </div>
           );

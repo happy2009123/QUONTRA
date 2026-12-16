@@ -29,7 +29,7 @@ const STATS = [
   { v: "31", l: "strategies" },
   { v: "3", l: "markets" },
   { v: "24/7", l: "crypto data" },
-  { v: "117", l: "engine tests" },
+  { v: "194", l: "engine tests" },
 ];
 
 export default function Home() {
@@ -191,18 +191,27 @@ export default function Home() {
 
       <footer className="relative z-10 border-t border-border/80 px-6 py-6">
         <div className="mx-auto flex max-w-5xl flex-col items-center justify-between gap-3 text-[11px] text-muted sm:flex-row">
-          <span className="text-gold">QUONTRA</span>
+          <div className="flex flex-col items-center gap-1 sm:items-start">
+            <span className="text-gold">QUONTRA</span>
+            <span>Built by HAPPY KIRTANIA · India, West Bengal</span>
+          </div>
           <span className="text-center">
             Market data via Hyperliquid · Signals are informational, not
             financial advice.
           </span>
           <div className="flex gap-4">
-            <Link href="/dashboard" className="transition-colors hover:text-text">
-              Sign in
+            <Link href="/privacy" className="transition-colors hover:text-text">
+              Privacy
             </Link>
-            <Link href="/dashboard" className="transition-colors hover:text-text">
-              Register
+            <Link href="/terms" className="transition-colors hover:text-text">
+              Terms
             </Link>
+            <a
+              href="mailto:happykirtania@gmail.com"
+              className="transition-colors hover:text-text"
+            >
+              Feedback
+            </a>
           </div>
         </div>
       </footer>

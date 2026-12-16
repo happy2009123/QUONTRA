@@ -1345,14 +1345,42 @@ async def create_alert(
         "params": params,
         "cooldown_minutes": max(1, min(cooldown, 10_080)),
     }
-    try:
-        await db.insert("price_alerts", row)
-    except RuntimeError as exc:
-        if "column" not in str(exc).lower():
-            raise
-        # migration 0006_alerts_v2 pending — persist the legacy shape
-        legacy = {k: v for k, v in row.items() if k in ALERT_LEGACY_COLS}
-        await db.insert("price_alerts", legacy)
+
+    async def _insert_or_map() -> None:
+        try:
+            await db.insert("price_alerts", row)
+        except RuntimeError as exc:
+            msg = str(exc)
+            if "check constr" in msg.lower() or "23514" in msg:
+                # pre-0006 CHECK only allows above/below
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"Condition '{spec.key}' requires migration "
+                        "0006_alerts_v2 (run it in the Supabase SQL editor); "
+                        "until then only 'above' and 'below' are supported."
+                    ),
+                )
+            if "column" not in msg.lower():
+                raise
+            # migration 0006_alerts_v2 pending — persist the legacy shape
+            legacy = {k: v for k, v in row.items() if k in ALERT_LEGACY_COLS}
+            try:
+                await db.insert("price_alerts", legacy)
+            except RuntimeError as exc2:
+                msg2 = str(exc2)
+                if "check constr" in msg2.lower() or "23514" in msg2:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=(
+                            f"Condition '{spec.key}' requires migration "
+                            "0006_alerts_v2 (run it in the Supabase SQL editor); "
+                            "until then only 'above' and 'below' are supported."
+                        ),
+                    )
+                raise
+
+    await _insert_or_map()
     return {"id": row["id"], "status": "active", "condition": spec.key}
 
 

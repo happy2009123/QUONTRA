@@ -555,3 +555,44 @@ def test_create_alert_accepts_indicator_condition_with_params(client):
     )
     assert r.status_code == 200
     assert r.json()["condition"] == "rsi_above"
+
+
+def test_create_alert_maps_check_constraint_to_400(client, monkeypatch):
+    async def boom(table, row):
+        raise RuntimeError(
+            'supabase insert price_alerts: {"code":"23514","message":'
+            '"new row for relation \\"price_alerts\\" violates check constraint"}'
+        )
+
+    monkeypatch.setattr(app_module.db, "insert", boom)
+    r = client.post(
+        "/api/alerts",
+        json={"market": "crypto", "symbol": "BTC", "condition": "crosses_above", "price": 999},
+    )
+    assert r.status_code == 400
+    assert "0006_alerts_v2" in r.json()["detail"]
+
+
+def test_create_alert_legacy_fallback_constraint_error_maps_to_400(client, monkeypatch):
+    calls = {"n": 0}
+
+    async def boom(table, row):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError(
+                "supabase insert price_alerts: Could not find the 'params' "
+                "column of 'price_alerts' in the schema cache"
+            )
+        raise RuntimeError(
+            '{"code":"23514","message":"new row for relation '
+            '\\"price_alerts\\" violates check constraint"}'
+        )
+
+    monkeypatch.setattr(app_module.db, "insert", boom)
+    r = client.post(
+        "/api/alerts",
+        json={"market": "crypto", "symbol": "BTC", "condition": "rsi_above", "price": 75},
+    )
+    assert r.status_code == 400
+    assert calls["n"] == 2
+    assert "0006_alerts_v2" in r.json()["detail"]

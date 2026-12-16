@@ -608,3 +608,120 @@ export const fetchNlScreener = (query: string, market?: Market, limit = 50) =>
     body: { query, market: market ?? null, limit },
     timeoutMs: 120_000,
   });
+
+// ------------------------------------------------------------- intelligence
+export interface IntelEvidence {
+  claim: string;
+  source: string;
+  value: unknown;
+  as_of?: number;
+}
+
+export interface IntelMessage {
+  agent: string;
+  role: string;
+  summary: string;
+  evidence: IntelEvidence[];
+  requested: string | null;
+}
+
+export interface IntelDecision {
+  action: "BUY" | "SELL" | "HOLD";
+  market: Market;
+  instrument: string;
+  timeframe: Timeframe;
+  regime: string;
+  entry_zone: [number, number] | null;
+  stop_loss: number | null;
+  targets: number[];
+  risk_reward: number | null;
+  confidence: number;
+  confidence_method: string;
+  evidence_for: IntelEvidence[];
+  evidence_against: IntelEvidence[];
+  rationale: string;
+  invalidation: string[];
+  alternatives: string[];
+  source: string;
+  goal: string;
+  monitor: Record<string, unknown> | null;
+  generated_at: number;
+}
+
+export interface IntelAnalyzeResponse {
+  id: string;
+  decision: IntelDecision;
+  messages: IntelMessage[];
+  regime: string;
+  timeframes: string[];
+}
+
+export const analyzeIntel = (
+  market: Market,
+  symbol: string,
+  timeframe: Timeframe,
+  goal: string
+) =>
+  request<IntelAnalyzeResponse>(`/api/intel/analyze`, {
+    method: "POST",
+    body: { market, symbol, timeframe, goal },
+    timeoutMs: 240_000,
+  });
+
+export interface IntelRun {
+  id: string;
+  market: string;
+  symbol: string;
+  timeframe: string;
+  goal: string;
+  regime: string;
+  decision: IntelDecision;
+  created_at?: string;
+}
+
+export const fetchIntelHistory = (limit = 20) =>
+  request<{ count: number; runs: IntelRun[] }>(`/api/intel/history?limit=${limit}`, {
+    timeoutMs: 60_000,
+  });
+
+export interface IntelAccuracy {
+  total: number;
+  decided: number;
+  wins: number;
+  losses: number;
+  win_rate: number;
+  avg_pnl_pct: number;
+  open: number;
+  recent: unknown[];
+}
+
+export const fetchIntelAccuracy = () =>
+  request<IntelAccuracy>(`/api/intel/accuracy`, { timeoutMs: 60_000 });
+
+export interface IntelGuardStatus {
+  real_execution_enabled: boolean;
+  kill_switch: boolean;
+  limits: {
+    max_order_notional: number;
+    max_open_positions: number;
+    max_daily_loss_pct: number;
+  };
+  audit_tail: unknown[];
+}
+
+export const fetchIntelGuard = () =>
+  request<IntelGuardStatus>(`/api/intel/guard`, { timeoutMs: 60_000 });
+
+export const executeIntelPaper = (body: {
+  market: Market;
+  symbol: string;
+  side: "buy" | "sell";
+  quantity: number;
+  price?: number;
+  stop_loss?: number;
+  take_profit?: number;
+}) =>
+  request<{ order: unknown; account_balance: number; guard: unknown }>(
+    `/api/intel/execute`,
+    { method: "POST", body, timeoutMs: 120_000 }
+  );

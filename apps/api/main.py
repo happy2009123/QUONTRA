@@ -45,6 +45,14 @@ from quontra_api.marketdata import (
 )
 from quontra_api.monitor import SignalMonitor, WatchTarget
 from quontra_api.nl_screen import parse_screen_query
+from quontra_api.intel import (
+    REAL_EXECUTION_ENABLED,
+    ExecutionGuard,
+    Limits,
+    accuracy_stats,
+    analyze_intel,
+    evaluate_outcome,
+)
 from quontra_api.notifications import NotificationService, NotificationSettings
 from quontra_api.paper import PaperTradingEngine
 from quontra_api.strategies import CATEGORIES, list_strategies, market_recommended
@@ -64,6 +72,10 @@ paper_engine = PaperTradingEngine(
     settings.paper_slippage_bps,
 )
 notifications = NotificationService()
+intel_guard = ExecutionGuard(Limits())
+_intel_watch: dict[str, dict[str, Any]] = {}
+_intel_outcomes: list[dict[str, Any]] = []
+_intel_history: list[dict[str, Any]] = []
 
 
 async def persist_signal(signal: dict[str, Any]) -> None:
@@ -491,6 +503,50 @@ async def _check_paper_automation() -> None:
                 continue
 
 
+async def _intel_monitor() -> None:
+    """Continuous reassessment: track live watches against stop/targets."""
+    for run_id, w in list(_intel_watch.items()):
+        if w.get("status") != "active":
+            continue
+        try:
+            q = await md_service.quote(Market(w["market"]), w["symbol"])
+        except Exception:
+            continue
+        price = getattr(q, "last", None)
+        if not price:
+            continue
+        decision = {
+            "action": "BUY" if w.get("side") == "long" else "SELL",
+            "entry_zone": w.get("entry_zone"),
+            "stop_loss": w.get("stop"),
+            "targets": w.get("targets") or [],
+        }
+        res = evaluate_outcome(decision, float(price))
+        w["last_price"] = price
+        w["last_outcome"] = res
+        if res["status"] in ("invalidated", "target_hit"):
+            w["status"] = "closed"
+            w["closed_at"] = int(time.time())
+            outcome = {
+                "id": str(uuid.uuid4()),
+                "run_id": run_id,
+                "user_id": w.get("user_id"),
+                "market": w["market"],
+                "symbol": w["symbol"],
+                "timeframe": w.get("timeframe"),
+                "status": res["status"],
+                "pnl_pct": res["pnl_pct"],
+            }
+            _intel_outcomes.append(outcome)
+            if len(_intel_outcomes) > 200:
+                del _intel_outcomes[:100]
+            if db.configured:
+                try:
+                    await db.insert("intel_outcomes", outcome)
+                except Exception:
+                    pass
+
+
 async def _alerts_loop() -> None:
     while True:
         await asyncio.sleep(30)
@@ -502,6 +558,10 @@ async def _alerts_loop() -> None:
             pass  # keep the loop alive through transient provider/db errors
         try:
             await _check_paper_automation()
+        except Exception:
+            pass
+        try:
+            await _intel_monitor()
         except Exception:
             pass
 
@@ -614,6 +674,24 @@ class NlScreenRequest(BaseModel):
     query: str = Field(min_length=1, max_length=300)
     market: str | None = None
     limit: int = Field(default=50, ge=1, le=60)
+
+
+class IntelAnalyzeRequest(BaseModel):
+    market: str
+    symbol: str
+    timeframe: str = "1h"
+    goal: str = Field(default="", max_length=500)
+
+
+class IntelExecuteRequest(BaseModel):
+    market: str
+    symbol: str
+    side: str
+    quantity: float = Field(gt=0)
+    order_type: str = "market"
+    price: float | None = None
+    stop_loss: float | None = None
+    take_profit: float | None = None
 
 
 class PaperOrderRequest(BaseModel):
@@ -1820,6 +1898,202 @@ async def screener_nl(
         "count": len(out),
         "rows": out,
     }
+
+
+# ------------------------------------------------- autonomous intelligence
+@app.post("/api/intel/analyze")
+async def intel_analyze(
+    body: IntelAnalyzeRequest,
+    request: Request,
+    user: AuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    check_rate(request)
+    try:
+        Market(body.market)
+    except ValueError:
+        raise HTTPException(
+            status_code=400, detail="market must be crypto, india, forex or indices"
+        )
+    try:
+        out = await analyze_intel(
+            md_service, backtester, body.market, body.symbol, body.timeframe, body.goal
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"analysis failed: {exc}")
+
+    run_id = str(uuid.uuid4())
+    record = {
+        "id": run_id,
+        "user_id": user.id,
+        "market": body.market,
+        "symbol": body.symbol,
+        "timeframe": body.timeframe,
+        "goal": body.goal,
+        "decision": out["decision"],
+        "regime": out["regime"],
+        "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    _intel_history.append(record)
+    if len(_intel_history) > 100:
+        del _intel_history[:50]
+
+    mon = out["decision"].get("monitor")
+    if mon:
+        _intel_watch[run_id] = {
+            **mon,
+            "run_id": run_id,
+            "user_id": user.id,
+            "entry_zone": out["decision"].get("entry_zone"),
+        }
+        if len(_intel_watch) > 20:
+            oldest = sorted(
+                _intel_watch.items(), key=lambda kv: kv[1].get("created_at", 0)
+            )[: len(_intel_watch) - 20]
+            for k, _v in oldest:
+                _intel_watch.pop(k, None)
+
+    if db.configured:
+        try:
+            await db.insert(
+                "intel_runs",
+                {
+                    "id": run_id,
+                    "user_id": user.id,
+                    "market": body.market,
+                    "symbol": body.symbol,
+                    "timeframe": body.timeframe,
+                    "goal": body.goal,
+                    "regime": out["regime"],
+                    "decision": out["decision"],
+                },
+            )
+        except Exception:
+            pass
+    return {"id": run_id, **out}
+
+
+@app.get("/api/intel/history")
+async def intel_history(
+    limit: int = Query(default=20, ge=1, le=100),
+    user: AuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    rows: list[dict[str, Any]] = []
+    if db.configured:
+        try:
+            rows = await db.select(
+                "intel_runs",
+                {"user_id": f"eq.{user.id}"},
+                order="created_at.desc",
+                limit=limit,
+            )
+        except Exception:
+            rows = []
+    if not rows:
+        rows = [r for r in reversed(_intel_history) if r.get("user_id") == user.id][:limit]
+    return {"count": len(rows), "runs": rows}
+
+
+@app.get("/api/intel/accuracy")
+async def intel_accuracy(
+    user: AuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    outcomes: list[dict[str, Any]] = list(_intel_outcomes)
+    if db.configured:
+        try:
+            db_rows = await db.select(
+                "intel_outcomes", {"user_id": f"eq.{user.id}"}, limit=200
+            )
+            if db_rows:
+                outcomes = db_rows
+        except Exception:
+            pass
+    stats = accuracy_stats(outcomes)
+    return {**stats, "recent": outcomes[-10:]}
+
+
+@app.get("/api/intel/guard")
+async def intel_guard_status(
+    user: AuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    lim = intel_guard.limits
+    return {
+        "real_execution_enabled": REAL_EXECUTION_ENABLED,
+        "kill_switch": intel_guard.kill_switch,
+        "limits": {
+            "max_order_notional": lim.max_order_notional,
+            "max_open_positions": lim.max_open_positions,
+            "max_daily_loss_pct": lim.max_daily_loss_pct,
+        },
+        "audit_tail": list(intel_guard.audit_log)[-20:],
+    }
+
+
+@app.post("/api/intel/execute")
+async def intel_execute(
+    body: IntelExecuteRequest,
+    request: Request,
+    user: AuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    check_rate(request)
+    try:
+        Market(body.market)
+    except ValueError:
+        raise HTTPException(
+            status_code=400, detail="market must be crypto, india, forex or indices"
+        )
+    acct, positions, _orders, _keys = await _load_paper_state(user.id)
+    price = body.price
+    if price is None:
+        try:
+            q = await md_service.quote(Market(body.market), body.symbol)
+            price = getattr(q, "last", None)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"quote unavailable: {exc}")
+    if not price or price <= 0:
+        raise HTTPException(status_code=400, detail="price required")
+
+    starting = float(acct.get("starting_balance") or acct.get("balance") or 1.0)
+    day_pnl_pct = (float(acct["balance"]) - starting) / max(starting, 1.0) * 100
+    order_meta = {
+        "market": body.market,
+        "symbol": body.symbol,
+        "side": body.side,
+        "quantity": body.quantity,
+        "notional": round(float(body.quantity) * float(price), 4),
+        "paper": True,
+    }
+    allowed, reason = intel_guard.check(
+        order_meta, open_positions=len(positions), day_pnl_pct=day_pnl_pct
+    )
+    audit = intel_guard.record(order_meta, allowed, reason)
+    if db.configured:
+        try:
+            await db.insert(
+                "execution_audit",
+                {
+                    "id": str(uuid.uuid4()),
+                    "user_id": user.id,
+                    "allowed": allowed,
+                    "reason": reason,
+                    "order": order_meta,
+                },
+            )
+        except Exception:
+            pass
+    if not allowed:
+        raise HTTPException(status_code=403, detail=f"execution blocked: {reason}")
+    paper_body = PaperOrderRequest(
+        market=body.market,
+        symbol=body.symbol,
+        side=body.side,
+        quantity=body.quantity,
+        order_type=body.order_type,
+        price=body.price,
+        stop_loss=body.stop_loss,
+        take_profit=body.take_profit,
+    )
+    result = await paper_order(paper_body, user=user, request=request)
+    return {"guard": audit, **result}
 
 
 # ------------------------------------------------------------------- admin

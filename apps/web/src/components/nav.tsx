@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
+  Brain,
   CandlestickChart,
   FlaskConical,
   Gauge,
@@ -21,6 +22,7 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
     label: "Terminal",
     items: [
       { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
+      { href: "/intel", label: "Intelligence", icon: Brain },
       { href: "/chart", label: "Chart", icon: CandlestickChart },
       { href: "/signals", label: "Signals", icon: Radio },
     ],
@@ -93,7 +95,7 @@ export function AppNav() {
 export function MobileNav() {
   const pathname = usePathname();
   const mobileItems = ALL_ITEMS.filter((i) =>
-    ["/dashboard", "/chart", "/signals", "/paper", "/settings"].includes(i.href)
+    ["/dashboard", "/intel", "/chart", "/signals", "/paper", "/settings"].includes(i.href)
   );
   return (
     <nav className="fixed inset-x-0 bottom-0 z-40 flex border-t border-border bg-panel/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden">

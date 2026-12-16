@@ -29,7 +29,7 @@ const STATS = [
   { v: "31", l: "strategies" },
   { v: "3", l: "markets" },
   { v: "24/7", l: "crypto data" },
-  { v: "194", l: "engine tests" },
+  { v: "6", l: "analysis agents" },
 ];
 
 export default function Home() {
@@ -74,13 +74,13 @@ export default function Home() {
             markets live
           </span>
           <Link
-            href="/dashboard"
+            href="/login"
             className="rounded px-3 py-2 text-muted transition-colors hover:text-text"
           >
             Sign in
           </Link>
           <Link
-            href="/dashboard"
+            href="/login"
             className="rounded bg-gold px-4 py-2 font-medium text-black transition-all hover:bg-[#e6c04a] hover:shadow-[0_0_24px_rgba(212,175,55,0.35)]"
           >
             Get started
@@ -106,13 +106,13 @@ export default function Home() {
         </p>
         <div className="mt-9 flex animate-fade-up delay-3 flex-wrap items-center justify-center gap-3">
           <Link
-            href="/dashboard"
+            href="/login"
             className="rounded bg-gold px-7 py-3 font-medium text-black transition-all hover:bg-[#e6c04a] hover:shadow-[0_0_32px_rgba(212,175,55,0.4)]"
           >
             Create free account
           </Link>
           <Link
-            href="/dashboard"
+            href="/login"
             className="rounded border border-border px-7 py-3 text-text transition-all hover:border-gold/60 hover:text-gold"
           >
             Sign in
@@ -181,7 +181,7 @@ export default function Home() {
             of the 31 built-in strategies in minutes.
           </p>
           <Link
-            href="/dashboard"
+            href="/login"
             className="mt-6 inline-block rounded bg-gold px-8 py-3 font-medium text-black transition-all hover:bg-[#e6c04a] hover:shadow-[0_0_32px_rgba(212,175,55,0.4)]"
           >
             Get started free

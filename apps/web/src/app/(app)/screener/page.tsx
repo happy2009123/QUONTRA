@@ -319,6 +319,10 @@ export default function ScreenerPage() {
         <Badge tone="muted" className="ml-1.5">
           daily candles
         </Badge>
+        <span className="ml-2">
+          Crypto is live (Hyperliquid); India, Forex and Indices come from Yahoo and may be
+          delayed.
+        </span>
       </p>
     </div>
   );

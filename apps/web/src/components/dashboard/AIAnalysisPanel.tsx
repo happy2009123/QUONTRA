@@ -48,7 +48,7 @@ export function AIAnalysisPanel({
       <header className="flex items-center justify-between border-b border-border px-4 py-3">
         <h2 className="flex items-center gap-2 text-sm font-semibold text-text">
           <Bot className="h-4 w-4 text-bull" />
-          AI Market Analysis
+          Market Analysis
         </h2>
         <span className="flex items-center gap-1.5 rounded-full border border-bull/40 bg-bull/10 px-2.5 py-0.5 text-[11px] font-medium text-bull">
           <span className="live-dot inline-block h-1.5 w-1.5 rounded-full bg-bull" />

@@ -34,7 +34,7 @@ export function CookieBanner() {
     <div
       role="dialog"
       aria-label="Cookie consent"
-      className="fixed inset-x-3 bottom-3 z-50 animate-fade-up rounded-xl border border-border bg-panel/95 p-4 shadow-[0_16px_48px_-12px_rgba(0,0,0,0.8)] backdrop-blur md:inset-x-auto md:right-4 md:bottom-4 md:max-w-md"
+      className="fixed inset-x-3 bottom-20 z-50 animate-fade-up rounded-xl border border-border bg-panel/95 p-4 shadow-[0_16px_48px_-12px_rgba(0,0,0,0.8)] backdrop-blur md:inset-x-auto md:right-4 md:bottom-4 md:max-w-md"
     >
       <div className="flex items-start gap-3">
         <Cookie className="mt-0.5 h-4 w-4 shrink-0 text-gold" aria-hidden />

@@ -4,7 +4,14 @@ import { useCallback, useEffect, useState } from "react";
 import { FlaskConical, Play, TrendingUp } from "lucide-react";
 import { useToast } from "@/components/Toast";
 import { Button, Card, EmptyState, Field, PageHeader, inputCls } from "@/components/ui";
-import { fetchInstruments, fetchStrategies, runBacktest, type StrategiesResponse } from "@/lib/api";
+import {
+  fetchInstruments,
+  fetchStrategies,
+  runBacktest,
+  runPortfolioBacktest,
+  type PortfolioBacktestResult,
+  type StrategiesResponse,
+} from "@/lib/api";
 import { fmtCompact, fmtPct, fmtPrice } from "@/lib/format";
 import { TIMEFRAMES, type BacktestResult, type Market, type Timeframe } from "@/lib/types";
 
@@ -105,6 +112,7 @@ export default function BacktestPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<BacktestResult | null>(null);
+  const [portfolio, setPortfolio] = useState<PortfolioBacktestResult | null>(null);
   // dynamic instrument list per market — static SYMBOLS is the fallback
   const [marketSymbols, setMarketSymbols] = useState<Record<string, string[]>>({});
 
@@ -194,6 +202,44 @@ export default function BacktestPage() {
     }
   }, [market, symbol, strategy, timeframe, commission, slippage, spread, riskPct, equity, bars, targetR, emaFilter, toast]);
 
+  const runPortfolio = useCallback(async () => {
+    const second = symbols.find((s) => s !== symbol);
+    if (!second) {
+      toast.error("Need at least two instruments in this market.");
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    setPortfolio(null);
+    try {
+      const res = await runPortfolioBacktest({
+        legs: [
+          { market, symbol },
+          { market, symbol: second },
+        ],
+        strategy,
+        timeframe,
+        params: {},
+        commission_bps: commission,
+        slippage_bps: slippage,
+        spread_bps: spread,
+        risk_per_trade_pct: riskPct,
+        starting_equity: equity,
+        bars,
+      });
+      setPortfolio(res);
+      toast.success(
+        `Portfolio: ${res.legs.length} legs · net ${res.net_pnl_pct.toFixed(2)}%`
+      );
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Backend error";
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setLoading(false);
+    }
+  }, [symbols, symbol, market, strategy, timeframe, commission, slippage, spread, riskPct, equity, bars, toast]);
+
   return (
     <div className="space-y-4 p-4 md:p-6">
       <PageHeader
@@ -201,18 +247,28 @@ export default function BacktestPage() {
         title="Backtesting"
         description="Cost-aware backtests with commission, slippage and spread. No look-ahead — fills on next open."
         actions={
-          <Button
-            variant="gold"
-            onClick={run}
-            disabled={loading || strategiesLoading || !symbol}
-          >
-            <Play className="h-4 w-4" />
-            {loading
-              ? bars >= 5000
-                ? "Running deep backtest…"
-                : "Running…"
-              : "Run backtest"}
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="ghost"
+              onClick={() => void runPortfolio()}
+              disabled={loading || strategiesLoading || !symbol}
+            >
+              <FlaskConical className="h-4 w-4" />
+              Run portfolio
+            </Button>
+            <Button
+              variant="gold"
+              onClick={run}
+              disabled={loading || strategiesLoading || !symbol}
+            >
+              <Play className="h-4 w-4" />
+              {loading
+                ? bars >= 5000
+                  ? "Running deep backtest…"
+                  : "Running…"
+                : "Run backtest"}
+            </Button>
+          </div>
         }
       />
 
@@ -520,6 +576,83 @@ export default function BacktestPage() {
                 Showing 100 of {result.trades.length} trades
               </div>
             )}
+          </Card>
+        </div>
+      )}
+
+      {portfolio && (
+        <div className="space-y-4 animate-fade-in">
+          <Card
+            title={`Portfolio result · ${portfolio.legs.map((l) => l.symbol).join(" + ")}`}
+            actions={
+              <button
+                onClick={() => setPortfolio(null)}
+                className="text-[11px] text-muted hover:text-text"
+              >
+                Clear
+              </button>
+            }
+          >
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+              <StatCard
+                label="Net P&L"
+                value={fmtPct(portfolio.net_pnl_pct)}
+                tone={portfolio.net_pnl_pct >= 0 ? "text-bull" : "text-bear"}
+              />
+              <StatCard label="Sharpe" value={portfolio.sharpe.toFixed(2)} />
+              <StatCard
+                label="Max drawdown"
+                value={`-${portfolio.max_drawdown_pct.toFixed(2)}%`}
+                tone="text-bear"
+              />
+              <StatCard
+                label="Win rate"
+                value={`${(portfolio.win_rate * 100).toFixed(1)}%`}
+              />
+              <StatCard label="Trades" value={String(portfolio.total_trades)} />
+              <StatCard label="Sortino" value={portfolio.sortino.toFixed(2)} />
+              <StatCard label="CAGR" value={`${portfolio.cagr_pct.toFixed(2)}%`} />
+              <StatCard
+                label="Costs paid"
+                value={fmtCompact(portfolio.costs_paid)}
+              />
+            </div>
+          </Card>
+
+          <Card title="Per-symbol contribution">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="text-[10px] font-medium uppercase tracking-wider text-muted">
+                    <th className="px-4 py-2">Symbol</th>
+                    <th className="px-4 py-2">Trades</th>
+                    <th className="px-4 py-2">Win rate</th>
+                    <th className="px-4 py-2">Net P&L</th>
+                    <th className="px-4 py-2">Sharpe</th>
+                    <th className="px-4 py-2">Max DD</th>
+                  </tr>
+                </thead>
+                <tbody className="font-mono">
+                  {portfolio.legs.map((l) => (
+                    <tr key={l.symbol} className="border-t border-border/60">
+                      <td className="px-4 py-1.5">
+                        {l.symbol}
+                        <span className="ml-1.5 text-[10px] text-muted">{l.market}</span>
+                      </td>
+                      <td className="px-4 py-1.5">{l.total_trades}</td>
+                      <td className="px-4 py-1.5">{(l.win_rate * 100).toFixed(1)}%</td>
+                      <td className={`px-4 py-1.5 ${l.net_pnl_pct >= 0 ? "text-bull" : "text-bear"}`}>
+                        {fmtPct(l.net_pnl_pct)}
+                      </td>
+                      <td className="px-4 py-1.5">{l.sharpe.toFixed(2)}</td>
+                      <td className="px-4 py-1.5 text-bear">
+                        -{l.max_drawdown_pct.toFixed(2)}%
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </Card>
         </div>
       )}

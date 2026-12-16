@@ -14,6 +14,7 @@ import {
 } from "@/components/ui";
 import {
   analyzeIntel,
+  fetchInstrumentsCached,
   fetchIntelAccuracy,
   fetchIntelGuard,
   fetchIntelHistory,
@@ -131,6 +132,8 @@ export default function IntelPage() {
   const toast = useToast();
   const [market, setMarket] = useState<Market>("crypto");
   const [symbol, setSymbol] = useState("BTC");
+  // full instrument catalog per market - static SYMBOLS is only the fallback
+  const [marketSymbols, setMarketSymbols] = useState<Record<string, string[]>>({});
   const [timeframe, setTimeframe] = useState<Timeframe>("1h");
   const [goal, setGoal] = useState("");
   const [busy, setBusy] = useState(false);
@@ -159,8 +162,26 @@ export default function IntelPage() {
   }, [loadSide]);
 
   useEffect(() => {
-    setSymbol(SYMBOLS[market][0]);
+    let cancelled = false;
+    fetchInstrumentsCached(market)
+      .then((r) => {
+        if (cancelled) return;
+        const syms = r.instruments.map((i) => i.symbol);
+        if (syms.length > 0) setMarketSymbols((prev) => ({ ...prev, [market]: syms }));
+      })
+      .catch(() => {
+        /* keep static fallback */
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [market]);
+
+  const symbols = marketSymbols[market] ?? SYMBOLS[market];
+
+  useEffect(() => {
+    if (!symbols.includes(symbol)) setSymbol(symbols[0]);
+  }, [symbols, symbol]);
 
   const run = async () => {
     setBusy(true);
@@ -208,9 +229,9 @@ export default function IntelPage() {
           <select
             value={symbol}
             onChange={(e) => setSymbol(e.target.value)}
-            className={`${inputCls} w-32 font-mono`}
+            className={`${inputCls} w-44 font-mono`}
           >
-            {SYMBOLS[market].map((s) => (
+            {symbols.map((s) => (
               <option key={s} value={s}>
                 {s}
               </option>

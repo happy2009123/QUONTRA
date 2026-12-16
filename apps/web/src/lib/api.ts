@@ -561,6 +561,61 @@ export const wsUrl = () => {
 };
 
 // --------------------------------------------------------------- screener
+export interface PortfolioLegResult {
+  market: string;
+  symbol: string;
+  total_trades: number;
+  win_rate: number;
+  net_pnl: number;
+  net_pnl_pct: number;
+  max_drawdown_pct: number;
+  sharpe: number;
+  sortino: number;
+  expectancy: number;
+  profit_factor: number;
+}
+
+export interface PortfolioBacktestResult {
+  mode: string;
+  strategy: string;
+  timeframe: string;
+  legs: PortfolioLegResult[];
+  total_trades: number;
+  winning_trades: number;
+  losing_trades: number;
+  win_rate: number;
+  net_pnl: number;
+  net_pnl_pct: number;
+  max_drawdown_pct: number;
+  sharpe: number;
+  sortino: number;
+  calmar: number;
+  cagr_pct: number;
+  expectancy: number;
+  exposure_pct: number;
+  profit_factor: number;
+  costs_paid: number;
+  equity_curve: { time: number; equity: number }[];
+}
+
+export const runPortfolioBacktest = (body: {
+  legs: { market: Market; symbol: string }[];
+  strategy: string;
+  timeframe: Timeframe;
+  params?: Record<string, unknown>;
+  commission_bps?: number;
+  slippage_bps?: number;
+  spread_bps?: number;
+  risk_per_trade_pct?: number;
+  starting_equity?: number;
+  bars?: number;
+}) =>
+  request<PortfolioBacktestResult>(`/api/backtest/portfolio`, {
+    method: "POST",
+    body,
+    timeoutMs: 240_000,
+  });
+
 export interface ScreenerRow {
   symbol: string;
   display: string;

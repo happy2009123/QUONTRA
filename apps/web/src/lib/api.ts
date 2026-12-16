@@ -391,15 +391,34 @@ export const testNotificationChannels = () =>
   });
 
 // ---------------------------------------------------------------- alerts
+export type AlertCondition =
+  | "above"
+  | "below"
+  | "crosses_above"
+  | "crosses_below"
+  | "pct_change_up"
+  | "pct_change_down"
+  | "rsi_above"
+  | "rsi_below"
+  | "macd_bullish"
+  | "macd_bearish"
+  | "sma_cross_above"
+  | "sma_cross_below"
+  | "volume_spike";
+
 export interface Alert {
   id: string;
   user_id?: string;
   market: string;
   symbol: string;
-  condition: "above" | "below";
+  condition: AlertCondition;
   price: number;
   note: string;
   status: "active" | "triggered";
+  params?: Record<string, number>;
+  cooldown_minutes?: number;
+  fire_count?: number;
+  last_fired_at?: string;
   created_at: string;
   triggered_at?: string;
   triggered_price?: number;
@@ -411,11 +430,13 @@ export const fetchAlerts = () =>
 export const createAlert = (body: {
   market: string;
   symbol: string;
-  condition: "above" | "below";
-  price: number;
+  condition: AlertCondition;
+  price?: number;
   note?: string;
+  params?: Record<string, number>;
+  cooldown_minutes?: number;
 }) =>
-  request<{ id: string; status: string }>(`/api/alerts`, {
+  request<{ id: string; status: string; condition: string }>(`/api/alerts`, {
     method: "POST",
     body,
   });

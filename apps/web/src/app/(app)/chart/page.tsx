@@ -320,9 +320,16 @@ function ChartInner() {
       alerts
         .filter(
           (a) =>
-            a.market === market && a.symbol === symbol && a.status === "active",
+            a.market === market &&
+            a.symbol === symbol &&
+            a.status === "active" &&
+            (a.condition === "above" || a.condition === "below"),
         )
-        .map((a) => ({ id: a.id, price: a.price, condition: a.condition })),
+        .map((a) => ({
+          id: a.id,
+          price: a.price,
+          condition: a.condition as "above" | "below",
+        })),
     [alerts, market, symbol],
   );
 

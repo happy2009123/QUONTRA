@@ -30,6 +30,7 @@ from pydantic import BaseModel, Field
 
 import httpx
 
+from quontra_api.alerts import ALERT_LEGACY_COLS, check_alerts, get_spec
 from quontra_api.auth import AuthUser, get_current_user
 from quontra_api.backtest import BacktestConfig, BacktestEngine
 from quontra_api.channels import deliver as deliver_external
@@ -325,77 +326,12 @@ async def _keepalive_loop() -> None:
 
 
 async def _check_alerts() -> None:
-    """Fire active price alerts whose threshold the live quote has crossed.
+    """Evaluate price alerts (13 conditions, re-arm with cooldown).
 
-    Quotes are fetched once per unique (market, symbol) per tick. The
-    status=eq.active filter on the update guarantees a row fires at most once
-    even if two ticks ever overlap.
+    Thin wrapper around quontra_api.alerts so tests can monkeypatch the
+    module-level db/md_service/notify dependencies.
     """
-    rows = await db.select("price_alerts", {"status": "eq.active"}, limit=500)
-    if not rows:
-        return
-    quotes: dict[tuple[str, str], float] = {}
-    for row in rows:
-        key = (str(row.get("market") or ""), str(row.get("symbol") or ""))
-        if not key[0] or not key[1] or key in quotes:
-            continue
-        try:
-            q = await md_service.quote(key[0], key[1])
-            if q.last > 0:
-                quotes[key] = float(q.last)
-        except Exception:
-            continue  # provider hiccup — retry next tick
-    now_iso = datetime.now(timezone.utc).isoformat()
-    for row in rows:
-        key = (str(row.get("market") or ""), str(row.get("symbol") or ""))
-        px = quotes.get(key)
-        if px is None:
-            continue
-        try:
-            target = float(row.get("price"))
-            cond = str(row.get("condition"))
-        except (TypeError, ValueError):
-            continue
-        hit = (cond == "above" and px >= target) or (cond == "below" and px <= target)
-        if not hit:
-            continue
-        await db.update(
-            "price_alerts",
-            {"id": f"eq.{row['id']}", "status": "eq.active"},
-            {
-                "status": "triggered",
-                "triggered_at": now_iso,
-                "triggered_price": px,
-            },
-        )
-        title = f"{key[1]} {cond} {target:g} — now {px:g}"
-        try:
-            await db.insert(
-                "activity_feed",
-                {
-                    "id": str(uuid.uuid4()),
-                    "kind": "alert",
-                    "market": key[0],
-                    "symbol": key[1],
-                    "title": title,
-                    "body": str(row.get("note") or ""),
-                    "meta": {"alert_id": row["id"], "triggered_price": px},
-                },
-            )
-        except Exception:
-            pass  # feed insert is best-effort; the user notification still goes out
-        await notify(
-            "alert",
-            f"Price alert: {title}",
-            {
-                "market": key[0],
-                "symbol": key[1],
-                "condition": cond,
-                "target": target,
-                "price": px,
-            },
-            user_id=str(row.get("user_id") or ""),
-        )
+    await check_alerts(db=db, md=md_service, notify=notify)
 
 
 async def _check_paper_automation() -> None:
@@ -1372,23 +1308,52 @@ async def create_alert(
 ) -> dict[str, Any]:
     market = body.get("market")
     symbol = body.get("symbol")
-    condition = body.get("condition")  # "above" or "below"
+    condition = body.get("condition")
     price = body.get("price")
     note = body.get("note", "")
-    if not market or not symbol or not condition or price is None:
-        raise HTTPException(status_code=400, detail="market, symbol, condition, price required")
+    if not market or not symbol or not condition:
+        raise HTTPException(status_code=400, detail="market, symbol, condition required")
+    try:
+        spec = get_spec(str(condition))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if spec.threshold == "none":
+        value = 0.0
+    else:
+        if price is None:
+            raise HTTPException(status_code=400, detail="price required for this condition")
+        try:
+            value = float(price)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="price must be a number")
+    params = body.get("params") or {}
+    if not isinstance(params, dict):
+        raise HTTPException(status_code=400, detail="params must be an object")
+    try:
+        cooldown = int(body.get("cooldown_minutes") or 60)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="cooldown_minutes must be an integer")
     row = {
         "id": str(uuid.uuid4()),
         "user_id": user.id,
         "market": market,
         "symbol": symbol,
-        "condition": condition,
-        "price": float(price),
+        "condition": spec.key,
+        "price": value,
         "note": note,
         "status": "active",
+        "params": params,
+        "cooldown_minutes": max(1, min(cooldown, 10_080)),
     }
-    await db.insert("price_alerts", row)
-    return {"id": row["id"], "status": "active"}
+    try:
+        await db.insert("price_alerts", row)
+    except RuntimeError as exc:
+        if "column" not in str(exc).lower():
+            raise
+        # migration 0006_alerts_v2 pending — persist the legacy shape
+        legacy = {k: v for k, v in row.items() if k in ALERT_LEGACY_COLS}
+        await db.insert("price_alerts", legacy)
+    return {"id": row["id"], "status": "active", "condition": spec.key}
 
 
 @app.delete("/api/alerts/{alert_id}")

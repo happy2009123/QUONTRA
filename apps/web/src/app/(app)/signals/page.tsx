@@ -25,12 +25,53 @@ import {
   fetchMonitors,
   updateSignalStatus,
   type Alert,
+  type AlertCondition,
   type AnalyzeResponse,
 } from "@/lib/api";
 import type { Signal } from "@/lib/types";
 import { directionBadge, fmtPrice, fmtTime } from "@/lib/format";
 
 type Tab = "monitor" | "history" | "alerts";
+
+type ThresholdKind = "level" | "percent" | "rsi" | "multiple" | "none";
+
+const ALERT_CONDITIONS: {
+  value: AlertCondition;
+  label: string;
+  kind: ThresholdKind;
+  thresholdLabel: string;
+  placeholder: string;
+  period?: number;
+}[] = [
+  { value: "above", label: "Price above", kind: "level", thresholdLabel: "Trigger price", placeholder: "100000" },
+  { value: "below", label: "Price below", kind: "level", thresholdLabel: "Trigger price", placeholder: "100000" },
+  { value: "crosses_above", label: "Crosses above level", kind: "level", thresholdLabel: "Level", placeholder: "100000" },
+  { value: "crosses_below", label: "Crosses below level", kind: "level", thresholdLabel: "Level", placeholder: "100000" },
+  { value: "pct_change_up", label: "24h change up", kind: "percent", thresholdLabel: "Change %", placeholder: "5" },
+  { value: "pct_change_down", label: "24h change down", kind: "percent", thresholdLabel: "Change %", placeholder: "5" },
+  { value: "rsi_above", label: "RSI above", kind: "rsi", thresholdLabel: "RSI level", placeholder: "70", period: 14 },
+  { value: "rsi_below", label: "RSI below", kind: "rsi", thresholdLabel: "RSI level", placeholder: "30", period: 14 },
+  { value: "macd_bullish", label: "MACD crosses up", kind: "none", thresholdLabel: "", placeholder: "" },
+  { value: "macd_bearish", label: "MACD crosses down", kind: "none", thresholdLabel: "", placeholder: "" },
+  { value: "sma_cross_above", label: "Crosses above SMA", kind: "none", thresholdLabel: "", placeholder: "", period: 50 },
+  { value: "sma_cross_below", label: "Crosses below SMA", kind: "none", thresholdLabel: "", placeholder: "", period: 50 },
+  { value: "volume_spike", label: "Volume spike", kind: "multiple", thresholdLabel: "× average volume", placeholder: "3", period: 20 },
+];
+
+const specFor = (condition: string) =>
+  ALERT_CONDITIONS.find((c) => c.value === condition) ?? ALERT_CONDITIONS[0];
+
+const alertTone = (condition: string): "bull" | "bear" =>
+  condition.includes("above") || condition.includes("_up") || condition === "macd_bullish"
+    ? "bull"
+    : "bear";
+
+const alertThresholdText = (kind: ThresholdKind, price: number): string => {
+  if (kind === "level") return fmtPrice(price);
+  if (kind === "percent") return `${price}%`;
+  if (kind === "multiple") return `×${price}`;
+  return `${price}`;
+};
 
 export default function SignalsPage() {
   const toast = useToast();
@@ -53,9 +94,11 @@ export default function SignalsPage() {
   const [af, setAf] = useState({
     market: "crypto",
     symbol: "BTC",
-    condition: "above",
+    condition: "above" as AlertCondition,
     price: "",
     note: "",
+    period: "14",
+    cooldown: "60",
   });
 
   const load = useCallback(async (showSpinner = false) => {
@@ -160,19 +203,30 @@ export default function SignalsPage() {
   }, [tab, loadAlerts]);
 
   const handleCreateAlert = async () => {
+    const spec = specFor(af.condition);
+    const needsPrice = spec.kind !== "none";
     const price = Number(af.price);
-    if (!af.symbol.trim() || !Number.isFinite(price) || price <= 0) {
-      toast.error("Enter a symbol and a positive trigger price");
+    if (!af.symbol.trim()) {
+      toast.error("Enter a symbol");
       return;
     }
+    if (needsPrice && (!Number.isFinite(price) || price <= 0)) {
+      toast.error(`Enter a positive value for ${spec.thresholdLabel.toLowerCase()}`);
+      return;
+    }
+    const period = spec.period
+      ? Math.max(2, Number(af.period) || spec.period)
+      : undefined;
     setAlertBusy(true);
     try {
       await createAlert({
         market: af.market,
         symbol: af.symbol.trim().toUpperCase(),
-        condition: af.condition as "above" | "below",
-        price,
+        condition: af.condition,
+        ...(needsPrice ? { price } : {}),
         note: af.note.trim() || undefined,
+        ...(period ? { params: { period } } : {}),
+        cooldown_minutes: Number(af.cooldown) || 60,
       });
       toast.success("Alert armed — you'll be notified when it triggers");
       setShowCreate(false);
@@ -439,7 +493,8 @@ export default function SignalsPage() {
               {showCreate ? "Close" : "New alert"}
             </Button>
             <span className="text-[11px] text-muted">
-              Evaluated every 30s · delivered in-app + browser notification
+              13 conditions · evaluated every 30s · re-arms after cooldown ·
+              delivered in-app + browser notification
             </span>
           </div>
 
@@ -478,27 +533,41 @@ export default function SignalsPage() {
                   </div>
                   <select
                     value={af.condition}
-                    onChange={(e) => setAf((p) => ({ ...p, condition: e.target.value }))}
+                    onChange={(e) => {
+                      const v = e.target.value as AlertCondition;
+                      const spec = specFor(v);
+                      setAf((p) => ({
+                        ...p,
+                        condition: v,
+                        price: "",
+                        period: spec.period ? String(spec.period) : p.period,
+                      }));
+                    }}
                     className={`${inputCls} w-full`}
                   >
-                    <option value="above">Crosses above</option>
-                    <option value="below">Crosses below</option>
+                    {ALERT_CONDITIONS.map((c) => (
+                      <option key={c.value} value={c.value}>
+                        {c.label}
+                      </option>
+                    ))}
                   </select>
                 </label>
-                <label className="block">
-                  <div className="mb-1 text-[10px] font-medium uppercase tracking-wider text-muted">
-                    Trigger price
-                  </div>
-                  <input
-                    type="number"
-                    step="any"
-                    min="0"
-                    value={af.price}
-                    onChange={(e) => setAf((p) => ({ ...p, price: e.target.value }))}
-                    placeholder="100000"
-                    className={`${inputCls} w-full font-mono`}
-                  />
-                </label>
+                {specFor(af.condition).kind !== "none" && (
+                  <label className="block">
+                    <div className="mb-1 text-[10px] font-medium uppercase tracking-wider text-muted">
+                      {specFor(af.condition).thresholdLabel}
+                    </div>
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      value={af.price}
+                      onChange={(e) => setAf((p) => ({ ...p, price: e.target.value }))}
+                      placeholder={specFor(af.condition).placeholder}
+                      className={`${inputCls} w-full font-mono`}
+                    />
+                  </label>
+                )}
                 <label className="block">
                   <div className="mb-1 text-[10px] font-medium uppercase tracking-wider text-muted">
                     Note
@@ -509,6 +578,39 @@ export default function SignalsPage() {
                     placeholder="breakout level"
                     className={`${inputCls} w-full`}
                   />
+                </label>
+              </div>
+              <div className="mt-3 grid gap-3 sm:grid-cols-5">
+                {specFor(af.condition).period !== undefined && (
+                  <label className="block">
+                    <div className="mb-1 text-[10px] font-medium uppercase tracking-wider text-muted">
+                      Period
+                    </div>
+                    <input
+                      type="number"
+                      min="2"
+                      step="1"
+                      value={af.period}
+                      onChange={(e) => setAf((p) => ({ ...p, period: e.target.value }))}
+                      className={`${inputCls} w-full font-mono`}
+                    />
+                  </label>
+                )}
+                <label className="block">
+                  <div className="mb-1 text-[10px] font-medium uppercase tracking-wider text-muted">
+                    Cooldown
+                  </div>
+                  <select
+                    value={af.cooldown}
+                    onChange={(e) => setAf((p) => ({ ...p, cooldown: e.target.value }))}
+                    className={`${inputCls} w-full`}
+                  >
+                    <option value="15">15 min</option>
+                    <option value="30">30 min</option>
+                    <option value="60">1 hour</option>
+                    <option value="360">6 hours</option>
+                    <option value="1440">24 hours</option>
+                  </select>
                 </label>
               </div>
               <div className="mt-3 flex gap-2">
@@ -533,6 +635,17 @@ export default function SignalsPage() {
             <div className="space-y-2">
               {alerts.map((a) => {
                 const triggered = a.status === "triggered";
+                const spec = specFor(a.condition);
+                const firedValue =
+                  a.triggered_price == null
+                    ? null
+                    : spec.kind === "level" || (spec.kind === "none" && a.condition.startsWith("sma"))
+                      ? fmtPrice(a.triggered_price)
+                      : spec.kind === "percent"
+                        ? `${a.triggered_price}%`
+                        : spec.kind === "multiple"
+                          ? `${a.triggered_price}× avg`
+                          : `${a.triggered_price}`;
                 return (
                   <div
                     key={a.id}
@@ -543,12 +656,16 @@ export default function SignalsPage() {
                       {a.symbol}
                       <span className="ml-1.5 text-[11px] text-muted">{a.market}</span>
                     </span>
-                    <Badge tone={a.condition === "above" ? "bull" : "bear"}>
-                      {a.condition} {fmtPrice(a.price)}
+                    <Badge tone={alertTone(a.condition)}>
+                      {spec.label}
+                      {spec.kind !== "none" ? ` ${alertThresholdText(spec.kind, a.price)}` : ""}
                     </Badge>
                     {triggered ? (
                       <span className="font-mono text-[11px] text-muted">
-                        fired @ {fmtPrice(a.triggered_price)} · {fmtTime(a.triggered_at)}
+                        fired @ {firedValue ?? "—"} · {fmtTime(a.triggered_at)}
+                        {typeof a.fire_count === "number" && a.fire_count > 1
+                          ? ` · ×${a.fire_count}`
+                          : ""}
                       </span>
                     ) : (
                       <span className="text-[11px] text-bull">armed</span>

@@ -133,6 +133,12 @@ export interface BacktestResult {
   max_drawdown_pct: number;
   profit_factor: number;
   avg_risk_reward: number;
+  sharpe: number;
+  sortino: number;
+  calmar: number;
+  cagr_pct: number;
+  expectancy: number;
+  exposure_pct: number;
   costs_paid: number;
   trades: BacktestTrade[];
   equity_curve: { time: number; equity: number }[];

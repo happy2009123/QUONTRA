@@ -458,6 +458,18 @@ export default function BacktestPage() {
               value={result.avg_risk_reward ? result.avg_risk_reward.toFixed(2) : "—"}
             />
             <StatCard label="Costs paid" value={fmtCompact(result.costs_paid)} />
+            <StatCard label="Sharpe" value={result.sharpe ? result.sharpe.toFixed(2) : "—"} />
+            <StatCard label="Sortino" value={result.sortino ? result.sortino.toFixed(2) : "—"} />
+            <StatCard label="Calmar" value={result.calmar ? result.calmar.toFixed(2) : "—"} />
+            <StatCard label="CAGR" value={result.cagr_pct ? `${result.cagr_pct.toFixed(2)}%` : "—"} />
+            <StatCard
+              label="Expectancy"
+              value={result.expectancy ? result.expectancy.toFixed(2) : "—"}
+            />
+            <StatCard
+              label="Exposure"
+              value={result.exposure_pct ? `${result.exposure_pct.toFixed(2)}%` : "—"}
+            />
           </div>
 
           <EquityCurve points={result.equity_curve} />

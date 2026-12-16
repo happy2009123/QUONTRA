@@ -32,7 +32,7 @@ import httpx
 
 from quontra_api.alerts import ALERT_LEGACY_COLS, check_alerts, get_spec
 from quontra_api.auth import AuthUser, get_current_user
-from quontra_api.backtest import BacktestConfig, BacktestEngine
+from quontra_api.backtest import BacktestConfig, BacktestEngine, run_portfolio
 from quontra_api.channels import deliver as deliver_external
 from quontra_api.config import get_settings
 from quontra_api.engine import AnalysisEngine, position_management_view
@@ -588,6 +588,27 @@ class BacktestRequest(BaseModel):
     regime_ema: int | None = Field(default=None, ge=2, le=2000)
 
 
+class PortfolioLeg(BaseModel):
+    market: str
+    symbol: str
+
+
+class PortfolioBacktestRequest(BaseModel):
+    legs: list[PortfolioLeg] = Field(min_length=2, max_length=10)
+    strategy: str
+    timeframe: str = "1h"
+    params: dict[str, Any] = Field(default_factory=dict)
+    commission_bps: float = 5.0
+    slippage_bps: float = 2.0
+    spread_bps: float = 1.0
+    risk_per_trade_pct: float = 1.0
+    starting_equity: float = 10_000.0
+    bars: int = Field(default=2000, ge=500, le=20_000)
+    min_confidence: int = 0
+    fixed_target_r: float | None = Field(default=None, gt=0, le=20)
+    regime_ema: int | None = Field(default=None, ge=2, le=2000)
+
+
 class PaperOrderRequest(BaseModel):
     market: str
     symbol: str
@@ -853,6 +874,59 @@ async def run_backtest(
                     "user_id": user.id,
                     "market": body.market,
                     "symbol": body.symbol,
+                    "strategy_key": body.strategy,
+                    "timeframe": body.timeframe,
+                    "params": body.params,
+                    "result": out,
+                },
+            )
+        except Exception as exc:
+            out["persist_warning"] = str(exc)
+    return out
+
+
+@app.post("/api/backtest/portfolio")
+async def run_portfolio_backtest(
+    body: PortfolioBacktestRequest,
+    request: Request,
+    user: AuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    check_rate(request)
+    cfg = BacktestConfig(
+        commission_bps=body.commission_bps,
+        slippage_bps=body.slippage_bps,
+        spread_bps=body.spread_bps,
+        risk_per_trade_pct=body.risk_per_trade_pct,
+        starting_equity=body.starting_equity,
+        min_confidence=body.min_confidence,
+        fixed_target_r=body.fixed_target_r,
+        regime_ema=body.regime_ema,
+    )
+    legs = [{"market": leg.market, "symbol": leg.symbol} for leg in body.legs]
+    try:
+        out = await run_portfolio(
+            backtester,
+            legs,
+            body.strategy,
+            body.timeframe,
+            params=body.params,
+            config=cfg,
+            bars=body.bars,
+        )
+    except DataNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except MarketDataError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+    if db.configured:
+        try:
+            await db.insert(
+                "backtest_runs",
+                {
+                    "id": str(uuid.uuid4()),
+                    "user_id": user.id,
+                    "market": "+".join(sorted({leg["market"] for leg in legs})),
+                    "symbol": "+".join(leg["symbol"] for leg in legs),
                     "strategy_key": body.strategy,
                     "timeframe": body.timeframe,
                     "params": body.params,

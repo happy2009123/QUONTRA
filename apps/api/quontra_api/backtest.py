@@ -11,7 +11,8 @@ Rules enforced to prevent common backtest pitfalls:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import asyncio
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from .marketdata import TIMEFRAME_SECONDS, Candle, MarketDataError, MarketDataService
@@ -32,6 +33,63 @@ def _regime_allows(
     if ema is None:
         return False
     return close >= ema if direction == BUY else close <= ema
+
+
+SECONDS_PER_YEAR = 31_536_000
+
+
+def bars_per_year(timeframe: str) -> float:
+    return SECONDS_PER_YEAR / TIMEFRAME_SECONDS[timeframe]
+
+
+def equity_metrics(
+    equity_curve: list[dict[str, Any]],
+    starting_equity: float,
+    per_year: float,
+) -> dict[str, float]:
+    """Risk metrics from a per-bar equity curve.
+
+    Returns sharpe (rf=0, annualized), sortino, calmar, cagr_pct and
+    max_drawdown_pct. All guards return 0.0 on degenerate input.
+    """
+    out = {
+        "sharpe": 0.0,
+        "sortino": 0.0,
+        "calmar": 0.0,
+        "cagr_pct": 0.0,
+        "max_drawdown_pct": 0.0,
+    }
+    if not equity_curve or starting_equity <= 0 or per_year <= 0:
+        return out
+    eqs = [float(pt["equity"]) for pt in equity_curve]
+    rets: list[float] = []
+    for prev, cur in zip(eqs, eqs[1:]):
+        if prev > 0:
+            rets.append(cur / prev - 1.0)
+    if len(rets) >= 2:
+        n = len(rets)
+        mean = sum(rets) / n
+        std = (sum((r - mean) ** 2 for r in rets) / n) ** 0.5
+        if std > 1e-12:
+            out["sharpe"] = mean / std * per_year**0.5
+        downside = (sum(min(r, 0.0) ** 2 for r in rets) / n) ** 0.5
+        if downside > 1e-12:
+            out["sortino"] = mean / downside * per_year**0.5
+    peak = starting_equity
+    for v in eqs:
+        peak = max(peak, v)
+        if peak > 0:
+            out["max_drawdown_pct"] = max(out["max_drawdown_pct"], (peak - v) / peak * 100)
+    final = eqs[-1]
+    years = len(eqs) / per_year
+    if years > 0 and final > 0:
+        out["cagr_pct"] = ((final / starting_equity) ** (1.0 / years) - 1.0) * 100
+    if out["max_drawdown_pct"] > 1e-9:
+        out["calmar"] = out["cagr_pct"] / out["max_drawdown_pct"]
+    out["sharpe"] = max(min(out["sharpe"], 999.0), -999.0)
+    out["sortino"] = max(min(out["sortino"], 999.0), -999.0)
+    out["calmar"] = max(min(out["calmar"], 999.0), -999.0)
+    return out
 
 
 @dataclass
@@ -86,6 +144,12 @@ class BacktestResult:
     max_drawdown_pct: float = 0.0
     profit_factor: float = 0.0
     avg_risk_reward: float = 0.0
+    sharpe: float = 0.0
+    sortino: float = 0.0
+    calmar: float = 0.0
+    cagr_pct: float = 0.0
+    expectancy: float = 0.0
+    exposure_pct: float = 0.0
     trades: list[dict[str, Any]] = field(default_factory=list)
     equity_curve: list[dict[str, Any]] = field(default_factory=list)
     by_timeframe: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -102,6 +166,12 @@ class BacktestResult:
             "max_drawdown_pct": round(self.max_drawdown_pct, 4),
             "profit_factor": round(self.profit_factor, 4),
             "avg_risk_reward": round(self.avg_risk_reward, 4),
+            "sharpe": round(self.sharpe, 4),
+            "sortino": round(self.sortino, 4),
+            "calmar": round(self.calmar, 4),
+            "cagr_pct": round(self.cagr_pct, 4),
+            "expectancy": round(self.expectancy, 4),
+            "exposure_pct": round(self.exposure_pct, 4),
             "trades": self.trades,
             "equity_curve": self.equity_curve,
             "by_timeframe": self.by_timeframe,
@@ -155,6 +225,7 @@ class BacktestEngine:
         position: dict[str, Any] | None = None
         trades: list[Trade] = []
         cost_total = 0.0
+        bars_in_market = 0
 
         # equity mark per closed bar (for drawdown/curve)
         equity_curve: list[dict[str, Any]] = []
@@ -185,6 +256,7 @@ class BacktestEngine:
             bar = candles[i]
             window.append(bar)
             prev = candles[i - 1]
+            had_position = position is not None
 
             # --- manage open position against this bar's range (conservative) ---
             if position is not None:
@@ -293,6 +365,14 @@ class BacktestEngine:
                             "confidence": sr.confidence,
                         }
 
+            # exposure: in-market at bar start, or held through this bar
+            # (a position opened from this bar's signal fills at the NEXT
+            # open, so signal_index == i does not count this bar)
+            if had_position or (
+                position is not None and position.get("signal_index", i) < i
+            ):
+                bars_in_market += 1
+
             # track equity curve (mark-to-market on close)
             mtm = equity
             if position is not None:
@@ -365,6 +445,14 @@ class BacktestEngine:
         result.avg_risk_reward = (
             sum(avg_rrs) / len(avg_rrs) if avg_rrs else 0.0
         )
+        metrics = equity_metrics(equity_curve, cfg.starting_equity, bars_per_year(timeframe))
+        result.sharpe = metrics["sharpe"]
+        result.sortino = metrics["sortino"]
+        result.calmar = metrics["calmar"]
+        result.cagr_pct = metrics["cagr_pct"]
+        result.expectancy = result.net_pnl / len(trades) if trades else 0.0
+        total_bars = len(candles) - cfg.warmup
+        result.exposure_pct = bars_in_market / total_bars * 100 if total_bars > 0 else 0.0
         result.trades = [t.to_dict() for t in trades]
         result.equity_curve = equity_curve
         result.costs_paid = cost_total
@@ -376,3 +464,135 @@ class BacktestEngine:
             }
         }
         return result
+
+
+def _merge_equity_curves(
+    curves: list[list[dict[str, Any]]], starts: list[float]
+) -> list[dict[str, Any]]:
+    """Combine per-leg equity curves on the union of timestamps (ffill)."""
+    times = sorted({pt["time"] for curve in curves for pt in curve})
+    idx = [0] * len(curves)
+    last = list(starts)
+    merged: list[dict[str, Any]] = []
+    for t in times:
+        for j, curve in enumerate(curves):
+            while idx[j] < len(curve) and curve[idx[j]]["time"] <= t:
+                last[j] = float(curve[idx[j]]["equity"])
+                idx[j] += 1
+        merged.append({"time": t, "equity": round(sum(last), 4)})
+    return merged
+
+
+async def run_portfolio(
+    engine: BacktestEngine,
+    legs: list[dict[str, str]],
+    strategy_key: str,
+    timeframe: str,
+    params: dict[str, Any] | None = None,
+    config: BacktestConfig | None = None,
+    bars: int | None = None,
+) -> dict[str, Any]:
+    """Multi-symbol backtest: each leg runs the full engine on its own slice
+    of the starting equity (equal weight), then curves are merged into one
+    portfolio equity curve with aggregate risk metrics.
+
+    Raises MarketDataError (incl. DataNotConfigured) when the strategy or
+    timeframe is invalid — per-leg data errors propagate as MarketDataError
+    with the failing symbol in the message.
+    """
+    cfg = config or BacktestConfig()
+    if timeframe not in TIMEFRAME_SECONDS:
+        raise MarketDataError(f"Unsupported timeframe: {timeframe}")
+    if get_strategy(strategy_key) is None:
+        raise MarketDataError(f"Unknown strategy: {strategy_key}")
+    if not legs:
+        raise MarketDataError("portfolio requires at least one symbol")
+    n = len(legs)
+    leg_cfg = replace(cfg, starting_equity=cfg.starting_equity / n)
+
+    async def _one(leg: dict[str, str]) -> tuple[dict[str, str], BacktestResult | None, Exception | None]:
+        try:
+            res = await engine.run(
+                leg["market"],
+                leg["symbol"],
+                strategy_key,
+                timeframe,
+                params or {},
+                leg_cfg,
+                bars=bars,
+            )
+            return leg, res, None
+        except Exception as exc:  # noqa: BLE001 - collected for the route
+            return leg, None, exc
+
+    outcomes = await asyncio.gather(*(_one(leg) for leg in legs))
+    errors = [(leg, exc) for leg, res, exc in outcomes if exc is not None]
+    if errors:
+        failed = ", ".join(f"{leg.get('symbol')}: {exc}" for leg, exc in errors)
+        first = errors[0][1]
+        if isinstance(first, MarketDataError):
+            raise MarketDataError(failed)
+        raise first
+
+    results = [(leg, res) for leg, res, exc in outcomes if res is not None]
+    leg_cfg_dicts: list[dict[str, Any]] = []
+    curves: list[list[dict[str, Any]]] = []
+    starts: list[float] = []
+    gross_win = 0.0
+    gross_loss = 0.0
+    total_trades = 0
+    wins = 0
+    costs = 0.0
+    exposure_sum = 0.0
+    for leg, res in results:
+        d = res.to_dict()
+        d.pop("trades", None)
+        d.pop("equity_curve", None)
+        d.pop("by_timeframe", None)
+        d["market"] = leg["market"]
+        d["symbol"] = leg["symbol"]
+        leg_cfg_dicts.append(d)
+        curves.append(res.equity_curve)
+        starts.append(leg_cfg.starting_equity)
+        total_trades += res.total_trades
+        wins += res.winning_trades
+        costs += res.costs_paid
+        exposure_sum += res.exposure_pct
+        for t in res.trades:
+            if t["pnl"] > 0:
+                gross_win += t["pnl"]
+            else:
+                gross_loss += abs(t["pnl"])
+
+    combined = _merge_equity_curves(curves, starts)
+    per_year = bars_per_year(timeframe)
+    metrics = equity_metrics(combined, cfg.starting_equity, per_year)
+    net_pnl = sum(d["net_pnl"] for d in leg_cfg_dicts)
+    return {
+        "mode": "portfolio",
+        "strategy": strategy_key,
+        "timeframe": timeframe,
+        "legs": leg_cfg_dicts,
+        "total_trades": total_trades,
+        "winning_trades": wins,
+        "losing_trades": total_trades - wins,
+        "win_rate": round(wins / total_trades, 4) if total_trades else 0.0,
+        "net_pnl": round(net_pnl, 4),
+        "net_pnl_pct": round(net_pnl / cfg.starting_equity * 100, 4)
+        if cfg.starting_equity
+        else 0.0,
+        "max_drawdown_pct": round(metrics["max_drawdown_pct"], 4),
+        "sharpe": round(metrics["sharpe"], 4),
+        "sortino": round(metrics["sortino"], 4),
+        "calmar": round(metrics["calmar"], 4),
+        "cagr_pct": round(metrics["cagr_pct"], 4),
+        "expectancy": round(net_pnl / total_trades, 4) if total_trades else 0.0,
+        "exposure_pct": round(exposure_sum / n, 4),
+        "profit_factor": round(
+            gross_win / gross_loss if gross_loss > 0 else (999.0 if gross_win > 0 else 0.0),
+            4,
+        ),
+        "costs_paid": round(costs, 4),
+        "equity_curve": combined,
+        "by_timeframe": {},
+    }

@@ -200,6 +200,12 @@ export default function Home() {
             financial advice.
           </span>
           <div className="flex gap-4">
+            <Link href="/about" className="transition-colors hover:text-text">
+              About
+            </Link>
+            <Link href="/contact" className="transition-colors hover:text-text">
+              Contact
+            </Link>
             <Link href="/privacy" className="transition-colors hover:text-text">
               Privacy
             </Link>

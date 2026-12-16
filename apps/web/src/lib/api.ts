@@ -580,3 +580,31 @@ export const fetchScreener = (market: Market, limit = 40) =>
     cached: boolean;
     rows: ScreenerRow[];
   }>(`/api/screener?market=${market}&limit=${limit}`, { timeoutMs: 60_000 });
+
+export interface NlScreenSpec {
+  market: string;
+  min_change_pct: number | null;
+  max_change_pct: number | null;
+  min_price: number | null;
+  max_price: number | null;
+  min_volume: number | null;
+  range_pos_min: number | null;
+  range_pos_max: number | null;
+  sort: string;
+  desc: boolean;
+  limit: number;
+  understood: string[];
+}
+
+export const fetchNlScreener = (query: string, market?: Market, limit = 50) =>
+  request<{
+    query: string;
+    market: string;
+    spec: NlScreenSpec;
+    count: number;
+    rows: ScreenerRow[];
+  }>(`/api/screener/nl`, {
+    method: "POST",
+    body: { query, market: market ?? null, limit },
+    timeoutMs: 120_000,
+  });

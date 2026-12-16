@@ -1,8 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowDownUp, RefreshCw } from "lucide-react";
+import { ArrowDownUp, RefreshCw, Sparkles } from "lucide-react";
 import {
   Badge,
   Button,
@@ -11,7 +11,7 @@ import {
   PageHeader,
   SkeletonRows,
 } from "@/components/ui";
-import { fetchScreener, type ScreenerRow } from "@/lib/api";
+import { fetchNlScreener, fetchScreener, type NlScreenSpec, type ScreenerRow } from "@/lib/api";
 import type { Market } from "@/lib/types";
 import { fmtCompact, fmtPrice } from "@/lib/format";
 
@@ -40,6 +40,10 @@ export default function ScreenerPage() {
   const [error, setError] = useState<string | null>(null);
   const [cached, setCached] = useState(false);
   const [filter, setFilter] = useState("");
+  const [nlQuery, setNlQuery] = useState("");
+  const [nlBusy, setNlBusy] = useState(false);
+  const [nlSpec, setNlSpec] = useState<NlScreenSpec | null>(null);
+  const nlActive = useRef(false);
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({
     key: "change_pct",
     desc: true,
@@ -62,9 +66,36 @@ export default function ScreenerPage() {
   useEffect(() => {
     setRows(null);
     void load();
-    const t = window.setInterval(() => void load(), 60_000);
+    const t = window.setInterval(() => {
+      if (!nlActive.current) void load();
+    }, 60_000);
     return () => window.clearInterval(t);
   }, [load]);
+
+  const runNl = async () => {
+    const q = nlQuery.trim();
+    if (!q) return;
+    setNlBusy(true);
+    try {
+      const r = await fetchNlScreener(q, market, 50);
+      nlActive.current = true;
+      setRows(r.rows);
+      setNlSpec(r.spec);
+      setCached(false);
+      setError(r.rows.length === 0 ? "No instruments match that description." : null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "AI screen failed");
+    } finally {
+      setNlBusy(false);
+    }
+  };
+
+  const clearNl = () => {
+    nlActive.current = false;
+    setNlSpec(null);
+    setNlQuery("");
+    void load();
+  };
 
   const visible = useMemo(() => {
     if (!rows) return [];
@@ -134,6 +165,44 @@ export default function ScreenerPage() {
       {error && (
         <div className="rounded-lg border border-bear/40 bg-bear/10 px-3 py-2 text-sm text-bear">
           {error}
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center gap-2">
+        <input
+          value={nlQuery}
+          onChange={(e) => setNlQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") void runNl();
+          }}
+          placeholder={'Describe a screen… e.g. "india stocks up more than 2% with volume"'}
+          className="w-full max-w-xl rounded-lg border border-border bg-panel px-3 py-2 text-sm outline-none transition-colors placeholder:text-muted/70 focus:border-gold/70"
+        />
+        <Button
+          variant="gold"
+          size="sm"
+          disabled={nlBusy || !nlQuery.trim()}
+          onClick={() => void runNl()}
+        >
+          <Sparkles className="h-3.5 w-3.5" />
+          {nlBusy ? "Screening…" : "AI screen"}
+        </Button>
+      </div>
+
+      {nlSpec && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-gold/30 bg-gold/5 px-3 py-2 text-xs">
+          <span className="font-medium text-gold">Interpreted as</span>
+          {nlSpec.understood.map((u) => (
+            <span
+              key={u}
+              className="rounded border border-border bg-panel px-2 py-0.5 font-mono text-[11px] text-muted"
+            >
+              {u}
+            </span>
+          ))}
+          <button onClick={clearNl} className="ml-auto text-muted hover:text-text">
+            Clear
+          </button>
         </div>
       )}
 

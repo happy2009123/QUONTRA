@@ -55,7 +55,12 @@ md_service = MarketDataService()
 db = SupabaseClient()
 engine = AnalysisEngine(md_service)
 backtester = BacktestEngine(md_service)
-paper_engine = PaperTradingEngine(md_service, settings.paper_starting_balance)
+paper_engine = PaperTradingEngine(
+    md_service,
+    settings.paper_starting_balance,
+    settings.paper_commission_bps,
+    settings.paper_slippage_bps,
+)
 notifications = NotificationService()
 
 
@@ -155,8 +160,21 @@ async def _deliver_external(
 _ORDER_COLS = (
     "id", "user_id", "idempotency_key", "market", "symbol", "side", "type",
     "quantity", "price", "status", "reason", "created_at",
+    "commission", "slippage_applied", "expires_at",
+    "stop_loss", "take_profit",
 )
 _POSITION_COLS = (
+    "id", "user_id", "market", "symbol", "side", "quantity", "entry_price",
+    "stop_loss", "take_profit", "opened_at", "closed_at", "exit_price",
+    "realized_pnl", "margin_held", "commission_paid",
+)
+# pre-0005_paper_realism shapes — used only to retry once the migration is
+# pending so paper trading keeps working before the new columns exist.
+_ORDER_COLS_LEGACY = (
+    "id", "user_id", "idempotency_key", "market", "symbol", "side", "type",
+    "quantity", "price", "status", "reason", "created_at",
+)
+_POSITION_COLS_LEGACY = (
     "id", "user_id", "market", "symbol", "side", "quantity", "entry_price",
     "stop_loss", "take_profit", "opened_at", "closed_at", "exit_price",
     "realized_pnl",
@@ -165,6 +183,77 @@ _POSITION_COLS = (
 
 def _pick(row: dict[str, Any], cols: tuple[str, ...]) -> dict[str, Any]:
     return {k: row[k] for k in cols if k in row}
+
+
+async def _insert_paper_order(order: dict[str, Any]) -> None:
+    """Insert an order, retrying with legacy columns until the migration runs."""
+    try:
+        await db.insert("paper_orders", _pick(order, _ORDER_COLS))
+        return
+    except RuntimeError as exc:
+        if "column" not in str(exc).lower():
+            raise
+    legacy = _pick(order, _ORDER_COLS_LEGACY)
+    if legacy.get("status") == "open":
+        legacy["status"] = "pending"  # pre-migration status CHECK has no 'open'
+    await db.insert("paper_orders", legacy)
+
+
+# pre-migration status CHECK only allows filled|pending|rejected
+_LEGACY_STATUS = {"open": "pending", "expired": "rejected"}
+
+
+async def _update_paper_order(guard: dict[str, str], patch: dict[str, Any]) -> None:
+    """Patch an order row, degrading to legacy columns until the migration runs."""
+    try:
+        await db.update("paper_orders", guard, patch)
+        return
+    except RuntimeError as exc:
+        msg = str(exc).lower()
+        if "column" not in msg and "violates" not in msg:
+            raise
+    legacy = {k: v for k, v in patch.items() if k in _ORDER_COLS_LEGACY}
+    if isinstance(legacy.get("status"), str):
+        legacy["status"] = _LEGACY_STATUS.get(legacy["status"], legacy["status"])
+    await db.update("paper_orders", guard, legacy)
+
+
+async def _upsert_paper_position(position: dict[str, Any]) -> None:
+    try:
+        await db.upsert(
+            "paper_positions", _pick(position, _POSITION_COLS), on_conflict="id"
+        )
+        return
+    except RuntimeError as exc:
+        if "column" not in str(exc).lower():
+            raise
+    await db.upsert(
+        "paper_positions", _pick(position, _POSITION_COLS_LEGACY), on_conflict="id"
+    )
+
+
+async def _close_paper_position_row(
+    position: dict[str, Any], order: dict[str, Any]
+) -> None:
+    """Persist a stop/target/limit close on the position row."""
+    patch: dict[str, Any] = {
+        "closed_at": order["created_at"],
+        "exit_price": order["price"],
+        "realized_pnl": position.get("realized_pnl", 0),
+        "margin_held": 0,
+        "commission_paid": 0,
+    }
+    try:
+        await db.update(
+            "paper_positions", {"id": f"eq.{position['id']}"}, patch
+        )
+        return
+    except RuntimeError as exc:
+        if "column" not in str(exc).lower():
+            raise
+    for k in ("margin_held", "commission_paid"):
+        patch.pop(k, None)
+    await db.update("paper_positions", {"id": f"eq.{position['id']}"}, patch)
 
 
 monitor = SignalMonitor(engine, persist=persist_signal, notify=notify)
@@ -309,6 +398,162 @@ async def _check_alerts() -> None:
         )
 
 
+async def _check_paper_automation() -> None:
+    """Auto-close paper positions on SL/TP and fill resting limit orders.
+
+    Runs on the same 30s cadence as price alerts so stop/target orders behave
+    like a real broker even when nobody has the page open.
+    """
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    # ---- stop-loss / take-profit auto exits -------------------------------
+    open_positions = await db.select(
+        "paper_positions", {"closed_at": "is.null"}, limit=500
+    )
+    by_user: dict[str, list[dict[str, Any]]] = {}
+    for p in open_positions:
+        uid = str(p.get("user_id") or "")
+        if uid:
+            by_user.setdefault(uid, []).append(p)
+    for user_id, positions in by_user.items():
+        try:
+            triggered = await paper_engine.check_exits(positions)
+            if not triggered:
+                continue
+            [acct] = await db.select(
+                "paper_accounts", {"user_id": f"eq.{user_id}"}
+            ) or [None]
+            if acct is None:
+                continue
+            current = list(positions)
+            for trig in triggered:
+                pos = next(
+                    (p for p in current if p.get("id") == trig.get("id")), None
+                )
+                if pos is None:
+                    continue
+                close_side = "sell" if pos["side"] == "long" else "buy"
+                result = await paper_engine.place_order(
+                    user_id=user_id,
+                    market=str(pos["market"]),
+                    symbol=str(pos["symbol"]),
+                    side=close_side,
+                    quantity=float(pos["quantity"]),
+                    order_type="market",
+                    account_balance=float(acct["balance"]),
+                    open_positions=current,
+                    idempotency_key=f"auto:{pos['id']}:{int(time.time() // 30)}",
+                    existing_keys=set(),
+                )
+                if not result.ok:
+                    continue
+                order = {
+                    **result.order,
+                    "created_at": now_iso,
+                    "reason": trig.get("exit_reason"),
+                }
+                new_acct, new_positions = paper_engine.apply_fill(
+                    account=acct, order=order, positions=current
+                )
+                await _insert_paper_order(order)
+                # mark the position closed first so a later failure can never
+                # re-trigger this exit on the next tick (double-close guard)
+                try:
+                    await _close_paper_position_row(pos, order)
+                except Exception:
+                    pass
+                try:
+                    await db.update(
+                        "paper_accounts",
+                        {"user_id": f"eq.{user_id}"},
+                        {
+                            "balance": new_acct["balance"],
+                            "realized_pnl": new_acct["realized_pnl"],
+                        },
+                    )
+                except Exception:
+                    pass
+                acct, current = new_acct, new_positions
+                await notify(
+                    "position",
+                    f"Paper {trig.get('exit_reason')}: {pos['symbol']} @ {order['price']}",
+                    order,
+                    user_id,
+                )
+        except Exception:
+            continue  # keep the loop alive through transient errors
+
+    # ---- resting limit orders: fill when crossed, expire when due ---------
+    resting = await db.select(
+        "paper_orders", {"status": "in.(open,pending)"}, limit=200
+    )
+    for row in resting:
+        try:
+            resolved = await paper_engine.check_open_orders([row])
+        except Exception:
+            continue
+        for res in resolved:
+            user_id = str(res.get("user_id") or "")
+            if not user_id:
+                continue
+            guard = {"id": f"eq.{res['id']}", "status": f"eq.{row.get('status')}"}
+            if res.get("action") == "expire":
+                try:
+                    await _update_paper_order(
+                        guard, {"status": "expired", "reason": "expired"}
+                    )
+                except Exception:
+                    pass
+                continue
+            try:
+                [acct] = await db.select(
+                    "paper_accounts", {"user_id": f"eq.{user_id}"}
+                ) or [None]
+                if acct is None:
+                    continue
+                positions = await db.select(
+                    "paper_positions",
+                    {"user_id": f"eq.{user_id}", "closed_at": "is.null"},
+                )
+                fill_px = float(res["fill_price"])
+                order = {
+                    **res,
+                    "status": "filled",
+                    "price": fill_px,
+                    "commission": paper_engine.commission(
+                        float(res["quantity"]) * fill_px
+                    ),
+                    "slippage_applied": 0.0,
+                    "created_at": now_iso,
+                }
+                new_acct, new_positions = paper_engine.apply_fill(
+                    account=acct, order=order, positions=positions
+                )
+                await _update_paper_order(guard, _pick(order, _ORDER_COLS))
+                await db.update(
+                    "paper_accounts",
+                    {"user_id": f"eq.{user_id}"},
+                    {
+                        "balance": new_acct["balance"],
+                        "realized_pnl": new_acct["realized_pnl"],
+                    },
+                )
+                for p in new_positions:
+                    if p.get("id"):
+                        try:
+                            await _upsert_paper_position(p)
+                        except Exception:
+                            pass
+                await notify(
+                    "position",
+                    f"Paper limit filled: {res['symbol']} @ {fill_px}",
+                    order,
+                    user_id,
+                )
+            except Exception:
+                continue
+
+
 async def _alerts_loop() -> None:
     while True:
         await asyncio.sleep(30)
@@ -318,6 +563,10 @@ async def _alerts_loop() -> None:
             await _check_alerts()
         except Exception:
             pass  # keep the loop alive through transient provider/db errors
+        try:
+            await _check_paper_automation()
+        except Exception:
+            pass
 
 
 app = FastAPI(
@@ -414,6 +663,7 @@ class PaperOrderRequest(BaseModel):
     take_profit: float | None = None
     risk_pct: float = 1.0
     idempotency_key: str | None = None
+    expires_at: str | None = None
 
 
 class MonitorRequest(BaseModel):
@@ -725,11 +975,16 @@ async def paper_account(
         live_positions.append(
             {**p, "current_price": px, "unrealized_pnl": round(u_pnl, 6)}
         )
+    margin_used = round(paper_engine.held_margin(positions), 6)
     return {
         "balance": acct["balance"],
         "starting_balance": acct.get("starting_balance", settings.paper_starting_balance),
         "realized_pnl": acct.get("realized_pnl", 0),
         "equity": round(equity, 6),
+        "margin_used": margin_used,
+        "available_balance": round(float(acct["balance"]) - margin_used, 6),
+        "commission_bps": paper_engine.commission_bps,
+        "slippage_bps": paper_engine.slippage_bps,
         "open_positions": live_positions,
         "orders": orders,
         "is_virtual": True,
@@ -761,11 +1016,21 @@ async def paper_order(
         open_positions=positions,
         idempotency_key=idem,
         existing_keys=keys,
+        expires_at=body.expires_at,
     )
     if not result.ok:
         raise HTTPException(status_code=400, detail=result.error)
 
     order = {**result.order, "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+
+    # resting limit order: persisted as-is, filled later by _check_paper_automation
+    if order.get("status") == "open":
+        try:
+            await _insert_paper_order(order)
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"persistence failed: {exc}")
+        return {"order": order, "account_balance": float(acct["balance"])}
+
     try:
         new_acct, new_positions = paper_engine.apply_fill(
             account=acct, order=order, positions=positions
@@ -774,7 +1039,7 @@ async def paper_order(
         raise HTTPException(status_code=400, detail=str(exc))
 
     try:
-        await db.insert("paper_orders", _pick(order, _ORDER_COLS))
+        await _insert_paper_order(order)
         await db.update(
             "paper_accounts",
             {"user_id": f"eq.{user.id}"},
@@ -784,9 +1049,7 @@ async def paper_order(
         for p in new_positions:
             if p.get("id"):
                 try:
-                    await db.upsert(
-                        "paper_positions", _pick(p, _POSITION_COLS), on_conflict="id"
-                    )
+                    await _upsert_paper_position(p)
                 except Exception:
                     pass
     except Exception as exc:
@@ -827,22 +1090,14 @@ async def close_position(
     new_acct, new_positions = paper_engine.apply_fill(
         account=acct, order=order, positions=[pos]
     )
-    await db.insert("paper_orders", _pick(order, _ORDER_COLS))
+    await _insert_paper_order(order)
     await db.update(
         "paper_accounts",
         {"user_id": f"eq.{user.id}"},
         {"balance": new_acct["balance"], "realized_pnl": new_acct["realized_pnl"]},
     )
-    # mark position closed if present in remaining list
-    await db.update(
-        "paper_positions",
-        {"id": f"eq.{position_id}"},
-        {
-            "closed_at": order["created_at"],
-            "exit_price": order["price"],
-            "realized_pnl": new_acct["realized_pnl"],
-        },
-    )
+    # apply_fill mutates `pos` with this position's net P&L (not the account total)
+    await _close_paper_position_row(pos, order)
     await notify("position", f"Paper position closed: {pos['symbol']}", order, user.id)
     return {"order": order, "account_balance": new_acct["balance"]}
 

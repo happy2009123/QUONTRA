@@ -151,6 +151,8 @@ export interface PaperPosition {
   take_profit: number | null;
   unrealized_pnl: number;
   opened_at: string;
+  margin_held?: number;
+  commission_paid?: number;
 }
 
 export interface PaperOrder {
@@ -161,9 +163,12 @@ export interface PaperOrder {
   type: "market" | "limit";
   quantity: number;
   price: number | null;
-  status: "filled" | "pending" | "rejected";
+  status: "filled" | "open" | "pending" | "expired" | "rejected";
   created_at: string;
   reason?: string;
+  commission?: number;
+  slippage_applied?: number;
+  expires_at?: string | null;
 }
 
 export interface PaperAccount {
@@ -173,4 +178,8 @@ export interface PaperAccount {
   open_positions: PaperPosition[];
   orders: PaperOrder[];
   realized_pnl: number;
+  margin_used?: number;
+  available_balance?: number;
+  commission_bps?: number;
+  slippage_bps?: number;
 }

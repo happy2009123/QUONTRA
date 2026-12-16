@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     ai_base_url: str = "https://api.openai.com/v1"
 
     paper_starting_balance: float = 100_000.0
+    paper_commission_bps: float = 10.0
+    paper_slippage_bps: float = 5.0
 
     # Comma-separated list of allowed browser origins (add your Vercel domain)
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"

@@ -51,6 +51,9 @@ export default function PaperTradingPage() {
   const [riskPct, setRiskPct] = useState(1);
   const [stopLoss, setStopLoss] = useState("");
   const [takeProfit, setTakeProfit] = useState("");
+  const [orderType, setOrderType] = useState<"market" | "limit">("market");
+  const [limitPrice, setLimitPrice] = useState("");
+  const [expiresIn, setExpiresIn] = useState<"none" | "1h" | "24h">("none");
   // dynamic instrument list per market — static SYMBOLS is the fallback
   const [marketSymbols, setMarketSymbols] = useState<Record<string, string[]>>({});
 
@@ -107,20 +110,33 @@ export default function PaperTradingPage() {
       setBusy(true);
       setError(null);
       try {
-        await placePaperOrder({
+        const limitNum = orderType === "limit" ? Number(limitPrice) : undefined;
+        const expiresAt =
+          expiresIn === "none"
+            ? undefined
+            : new Date(
+                Date.now() + (expiresIn === "1h" ? 3_600_000 : 86_400_000)
+              ).toISOString();
+        const res = await placePaperOrder({
           market,
           symbol,
           side: orderSide,
           quantity,
-          order_type: "market",
+          order_type: orderType,
+          price: limitNum !== undefined && Number.isFinite(limitNum) ? limitNum : undefined,
           stop_loss: stopLoss ? Number(stopLoss) : undefined,
           take_profit: takeProfit ? Number(takeProfit) : undefined,
           risk_pct: riskPct,
           idempotency_key: `paper_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+          expires_at: expiresAt,
         });
-        toast.success(
-          `${orderSide === "buy" ? "Long" : "Short"} order filled — ${symbol}`
-        );
+        if (res.order.status === "open") {
+          toast.success(`Limit order resting — ${orderSide} ${symbol} @ ${limitPrice}`);
+        } else {
+          toast.success(
+            `${orderSide === "buy" ? "Long" : "Short"} order filled — ${symbol}`
+          );
+        }
         await refresh();
       } catch (e) {
         const msg = e instanceof Error ? e.message : "Order failed";
@@ -130,7 +146,7 @@ export default function PaperTradingPage() {
         setBusy(false);
       }
     },
-    [market, symbol, quantity, stopLoss, takeProfit, riskPct, refresh, toast]
+    [market, symbol, quantity, orderType, limitPrice, expiresIn, stopLoss, takeProfit, riskPct, refresh, toast]
   );
 
   const closePosition = useCallback(
@@ -226,11 +242,14 @@ export default function PaperTradingPage() {
           <div className="space-y-2 text-sm">
             <Row label="Starting balance" value={fmtPrice(account?.starting_balance)} />
             <Row label="Balance" value={fmtPrice(account?.balance)} />
+            <Row label="Available" value={fmtPrice(account?.available_balance ?? account?.balance)} />
+            <Row label="Margin held" value={fmtPrice(account?.margin_used ?? 0)} />
             <Row label="Equity (live)" value={fmtPrice(account?.equity)} accent />
             <Row label="Realized P&L" value={fmtPrice(pnl)} className={pnlTone} />
           </div>
           <div className="mt-3 rounded-lg border border-border bg-panel-2 px-3 py-2 text-[11px] text-muted">
-            {positions.length} open · {orders.length} orders logged
+            {account?.commission_bps ?? 10} bps commission · {account?.slippage_bps ?? 5}{" "}
+            bps slippage · {positions.length} open · {orders.length} orders logged
           </div>
         </Card>
 
@@ -295,6 +314,7 @@ export default function PaperTradingPage() {
                     <span>entry {fmtPrice(p.entry_price)}</span>
                     <span>SL {fmtPrice(p.stop_loss)}</span>
                     <span>TP {fmtPrice(p.take_profit)}</span>
+                    {p.margin_held ? <span>margin {fmtPrice(p.margin_held)}</span> : null}
                     <span>opened {fmtTime(p.opened_at)}</span>
                   </div>
                   <div className="mt-2 flex items-center justify-between">
@@ -320,7 +340,7 @@ export default function PaperTradingPage() {
           )}
         </Card>
 
-        <Card title="Place paper order" description="Market orders, optional SL/TP">
+        <Card title="Place paper order" description="Market or limit, optional SL/TP">
           <div className="space-y-3">
             <div className="grid grid-cols-2 gap-3">
               <Field label="Market">
@@ -348,6 +368,29 @@ export default function PaperTradingPage() {
                   ))}
                 </select>
               </Field>
+              <Field label="Order type">
+                <select
+                  value={orderType}
+                  onChange={(e) => setOrderType(e.target.value as "market" | "limit")}
+                  className={inputCls}
+                >
+                  <option value="market">market</option>
+                  <option value="limit">limit</option>
+                </select>
+              </Field>
+              {orderType === "limit" && (
+                <Field label="Limit price">
+                  <input
+                    type="number"
+                    min="0.0001"
+                    step="0.0001"
+                    placeholder="required"
+                    value={limitPrice}
+                    onChange={(e) => setLimitPrice(e.target.value)}
+                    className={inputCls}
+                  />
+                </Field>
+              )}
               <Field label="Quantity">
                 <input
                   type="number"
@@ -386,8 +429,26 @@ export default function PaperTradingPage() {
                   className={inputCls}
                 />
               </Field>
+              {orderType === "limit" && (
+                <Field label="Expires">
+                  <select
+                    value={expiresIn}
+                    onChange={(e) =>
+                      setExpiresIn(e.target.value as "none" | "1h" | "24h")
+                    }
+                    className={inputCls}
+                  >
+                    <option value="none">good till filled</option>
+                    <option value="1h">1 hour</option>
+                    <option value="24h">24 hours</option>
+                  </select>
+                </Field>
+              )}
             </div>
-            {quantity === undefined && !stopLoss && (
+            {orderType === "limit" && !limitPrice && (
+              <p className="text-xs text-gold">Enter a limit price to place an order</p>
+            )}
+            {orderType === "market" && quantity === undefined && !stopLoss && (
               <p className="text-xs text-gold">
                 Enter a quantity or a stop loss to place an order
               </p>
@@ -396,7 +457,12 @@ export default function PaperTradingPage() {
               <Button
                 variant="bull"
                 className="flex-1"
-                disabled={busy || (quantity === undefined && !stopLoss)}
+                disabled={
+                  busy ||
+                  (orderType === "limit"
+                    ? !limitPrice
+                    : quantity === undefined && !stopLoss)
+                }
                 onClick={() => submitOrder("buy")}
               >
                 <ArrowUpRight className="h-4 w-4" />
@@ -405,7 +471,12 @@ export default function PaperTradingPage() {
               <Button
                 variant="bear"
                 className="flex-1"
-                disabled={busy || (quantity === undefined && !stopLoss)}
+                disabled={
+                  busy ||
+                  (orderType === "limit"
+                    ? !limitPrice
+                    : quantity === undefined && !stopLoss)
+                }
                 onClick={() => submitOrder("sell")}
               >
                 <ArrowDownRight className="h-4 w-4" />
@@ -413,7 +484,7 @@ export default function PaperTradingPage() {
               </Button>
             </div>
             <p className="text-[11px] text-muted">
-              Virtual funds only — no real money is used
+              Virtual funds only · fills include 5 bps slippage + 10 bps commission
             </p>
           </div>
         </Card>
@@ -435,6 +506,7 @@ export default function PaperTradingPage() {
                   <th className="px-2 py-2">Side</th>
                   <th className="px-2 py-2">Qty</th>
                   <th className="px-2 py-2">Price</th>
+                  <th className="px-2 py-2">Fees</th>
                   <th className="px-2 py-2">Status</th>
                 </tr>
               </thead>
@@ -453,13 +525,18 @@ export default function PaperTradingPage() {
                     <td className="px-2 py-1.5">{o.quantity}</td>
                     <td className="px-2 py-1.5">{fmtPrice(o.price)}</td>
                     <td className="px-2 py-1.5">
+                      {o.commission ? fmtPrice(o.commission) : "—"}
+                    </td>
+                    <td className="px-2 py-1.5">
                       <Badge
                         tone={
                           o.status === "filled"
                             ? "bull"
-                            : o.status === "rejected"
+                            : o.status === "rejected" || o.status === "expired"
                               ? "bear"
-                              : "muted"
+                              : o.status === "open" || o.status === "pending"
+                                ? "gold"
+                                : "muted"
                         }
                       >
                         {o.status}

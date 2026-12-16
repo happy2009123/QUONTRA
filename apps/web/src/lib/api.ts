@@ -6,6 +6,7 @@ import type {
   Instrument,
   Market,
   PaperAccount,
+  PaperOrder,
   Signal,
   Timeframe,
 } from "@/lib/types";
@@ -291,10 +292,12 @@ export const placePaperOrder = (body: {
   take_profit?: number;
   risk_pct?: number;
   idempotency_key?: string;
-}) => request<{ order: Record<string, unknown>; account_balance: number }>(`/api/paper/orders`, {
-  method: "POST",
-  body,
-});
+  expires_at?: string;
+}) =>
+  request<{ order: PaperOrder; account_balance: number }>(`/api/paper/orders`, {
+    method: "POST",
+    body,
+  });
 
 export const closePaperPosition = (id: string) =>
   request<{ order: Record<string, unknown> }>(`/api/paper/positions/${id}/close`, {

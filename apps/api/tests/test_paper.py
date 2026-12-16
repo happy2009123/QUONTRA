@@ -219,3 +219,197 @@ async def test_check_exits_detects_sl_tp(engine):
          "take_profit": px * 10, "closed_at": None}
     ]
     assert await engine.check_exits(calm) == []
+
+
+# ------------------------------------------------- realism: fees & margin
+
+
+class MutableAdapter(FakeAdapter):
+    """FakeAdapter whose quote price can be moved between assertions."""
+
+    price = 100.0
+
+    async def get_quote(self, symbol):
+        import time as _time
+
+        from quontra_api.marketdata.base import Quote
+
+        return Quote(
+            symbol=symbol,
+            market=self.market,
+            bid=self.price - 0.01,
+            ask=self.price + 0.01,
+            last=self.price,
+            timestamp_ms=int(_time.time() * 1000),
+            source="fake",
+        )
+
+
+async def test_market_fill_applies_slippage_and_commission(engine):
+    quote = await engine.quote_price("crypto", "TEST:AAA")
+    res = await engine.place_order(**base_kwargs(engine))
+    assert res.ok
+    px = res.order["price"]
+    # buy pays 5 bps of slippage on top of the quote
+    assert px == pytest.approx(quote * 1.0005, rel=1e-9)
+    assert res.order["slippage_applied"] == pytest.approx(quote * 0.0005, rel=1e-6)
+    # 10 bps commission on the filled notional (stored rounded to 6dp)
+    assert res.order["commission"] == pytest.approx(px * 0.001, abs=1e-6)
+
+    acct, positions = engine.apply_fill(
+        account={"user_id": "u1", "balance": 100_000.0, "realized_pnl": 0.0},
+        order={**res.order, "created_at": "t"},
+        positions=[],
+    )
+    assert positions[0]["margin_held"] == pytest.approx(px / 5, abs=1e-6)
+    assert positions[0]["commission_paid"] == pytest.approx(res.order["commission"])
+    assert acct["balance"] == pytest.approx(100_000.0 - res.order["commission"])
+
+
+async def test_sell_fill_slips_down(engine):
+    quote = await engine.quote_price("crypto", "TEST:AAA")
+    res = await engine.place_order(**base_kwargs(engine, side="sell"))
+    assert res.ok
+    assert res.order["price"] == pytest.approx(quote * 0.9995, rel=1e-9)
+
+
+async def test_limit_order_rests_until_marketable():
+    eng = PaperTradingEngine(MutableAdapter(), 100_000)
+    res = await eng.place_order(
+        **base_kwargs(eng, order_type="limit", price=95.0)
+    )
+    assert res.ok
+    assert res.order["status"] == "open"
+    assert res.order["price"] == 95.0
+    assert res.order["commission"] == 0.0
+    assert res.order["slippage_applied"] == 0.0
+
+    # quote 100 > limit 95 → nothing to fill yet
+    assert await eng.check_open_orders([res.order]) == []
+
+    # market drops through the limit → fill at the limit price, no slippage
+    eng.md.price = 94.0
+    resolved = await eng.check_open_orders([res.order])
+    assert len(resolved) == 1
+    assert resolved[0]["action"] == "fill"
+    assert resolved[0]["fill_price"] == 95.0
+
+    acct, positions = eng.apply_fill(
+        account={"user_id": "u1", "balance": 100_000.0, "realized_pnl": 0.0},
+        order={**resolved[0], "status": "filled", "price": 95.0,
+               "commission": eng.commission(95.0), "created_at": "t"},
+        positions=[],
+    )
+    assert positions[0]["entry_price"] == 95.0
+    assert acct["balance"] == pytest.approx(100_000.0 - eng.commission(95.0))
+
+
+async def test_limit_order_expires_when_past_due():
+    eng = PaperTradingEngine(MutableAdapter(), 100_000)
+    past = "2020-01-01T00:00:00+00:00"
+    res = await eng.place_order(
+        **base_kwargs(eng, order_type="limit", price=95.0, expires_at=past)
+    )
+    assert res.order["status"] == "open"
+    resolved = await eng.check_open_orders([res.order])
+    assert len(resolved) == 1
+    assert resolved[0]["action"] == "expire"
+
+
+async def test_margin_held_blocks_overlevered_second_entry(engine):
+    res = await engine.place_order(**base_kwargs(engine, quantity=100.0))
+    assert res.ok
+    acct, positions = engine.apply_fill(
+        account={"user_id": "u1", "balance": 100_000.0, "realized_pnl": 0.0},
+        order={**res.order, "created_at": "t"},
+        positions=[],
+    )
+    held = positions[0]["margin_held"]
+    assert held == pytest.approx(res.order["price"] * 100 / 5, abs=1e-6)
+
+    # available = 100k - held; a second entry on a fresh symbol needing
+    # slightly more margin than available must fail
+    px = res.order["price"]
+    res2 = await engine.place_order(
+        **base_kwargs(engine, symbol="TEST:BBB", quantity=491_000.0 / px,
+                      account_balance=100_000.0, open_positions=positions,
+                      idempotency_key="k2")
+    )
+    assert not res2.ok
+    assert "margin" in res2.error
+
+
+async def test_india_requires_full_notional_margin(engine):
+    # 1x market: margin == notional (limit at 120 is marketable vs ~112.72 quote)
+    res = await engine.place_order(
+        **base_kwargs(engine, market="india", symbol="RELIANCE", quantity=600.0,
+                      price=120.0, order_type="limit", stop_loss=90.0)
+    )
+    assert res.ok
+    assert res.order["status"] == "filled"
+    assert res.order["margin_held"] == pytest.approx(72_000.0)
+
+    res2 = await engine.place_order(
+        **base_kwargs(engine, market="india", symbol="RELIANCE", quantity=900.0,
+                      price=120.0, order_type="limit", stop_loss=90.0,
+                      idempotency_key="k2")
+    )
+    assert not res2.ok
+    assert "margin" in res2.error
+
+
+async def test_close_charges_exit_commission_and_releases_margin(engine):
+    res = await engine.place_order(**base_kwargs(engine))
+    assert res.ok
+    acct, positions = engine.apply_fill(
+        account={"user_id": "u1", "balance": 100_000.0, "realized_pnl": 0.0},
+        order={**res.order, "created_at": "t"},
+        positions=[],
+    )
+    entry_comm = res.order["commission"]
+    entry_px = positions[0]["entry_price"]
+    assert acct["balance"] == pytest.approx(100_000.0 - entry_comm)
+
+    close = await engine.place_order(
+        **base_kwargs(engine, side="sell", quantity=1.0,
+                      account_balance=float(acct["balance"]),
+                      open_positions=positions, idempotency_key="k2")
+    )
+    assert close.ok
+    exit_px = close.order["price"]
+    exit_comm = close.order["commission"]
+    acct2, positions2 = engine.apply_fill(
+        account=acct, order={**close.order, "created_at": "t2"},
+        positions=positions,
+    )
+    assert positions2 == []
+    gross = (exit_px - entry_px) * 1.0
+    assert acct2["realized_pnl"] == pytest.approx(
+        gross - entry_comm - exit_comm, abs=1e-5
+    )
+    assert acct2["balance"] == pytest.approx(
+        100_000.0 + gross - entry_comm - exit_comm, abs=1e-5
+    )
+
+
+def test_partial_close_splits_entry_commission(engine):
+    order = {"id": "o1", "market": "india", "symbol": "RELIANCE", "side": "buy",
+             "quantity": 10.0, "price": 100.0, "commission": 10.0,
+             "created_at": "t"}
+    acct = {"user_id": "u1", "balance": 100_000.0, "realized_pnl": 0.0}
+    acct, pos = engine.apply_fill(account=acct, order=order, positions=[])
+    assert pos[0]["commission_paid"] == 10.0
+    assert pos[0]["margin_held"] == 1_000.0
+    assert acct["balance"] == pytest.approx(99_990.0)
+
+    partial = {"id": "o2", "market": "india", "symbol": "RELIANCE", "side": "sell",
+               "quantity": 4.0, "price": 110.0, "commission": 5.0,
+               "created_at": "t2"}
+    acct2, pos2 = engine.apply_fill(account=acct, order=partial, positions=pos)
+    assert pos2[0]["quantity"] == 6.0
+    # 10 fee * 4/10 closed → 6 remain; margin scales down to 600 (1x market)
+    assert pos2[0]["commission_paid"] == pytest.approx(6.0)
+    assert pos2[0]["margin_held"] == pytest.approx(600.0)
+    # pnl 40 − entry share 4 − exit share 5
+    assert acct2["realized_pnl"] == pytest.approx(31.0)
+    assert acct2["balance"] == pytest.approx(100_000.0 - 10.0 + 40.0 - 5.0)

@@ -115,7 +115,7 @@ def parse_screen_query(q: str, default_market: str = "crypto") -> dict[str, Any]
         spec["understood"].append("sort: volume")
 
     # day-range position: breakout / near high vs near low
-    if re.search(r"\b(breakout|near (?:the )?high|at (?:the )?high|strong)\b", text):
+    if re.search(r"\b(breakouts?|near (?:the )?high|at (?:the )?high|strong)\b", text):
         spec["range_pos_min"] = 0.8
         spec["understood"].append("range position ≥ 80% (near high)")
     if re.search(r"\b(near (?:the )?low|at (?:the )?low|weak|oversold)\b", text):

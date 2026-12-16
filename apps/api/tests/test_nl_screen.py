@@ -47,6 +47,7 @@ def test_volume():
 
 def test_breakout_and_near_low():
     assert parse_screen_query("breakout near high")["range_pos_min"] == 0.8
+    assert parse_screen_query("breakouts")["range_pos_min"] == 0.8
     assert parse_screen_query("near low")["range_pos_max"] == 0.2
 
 

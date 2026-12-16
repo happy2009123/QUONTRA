@@ -780,3 +780,132 @@ export const executeIntelPaper = (body: {
     `/api/intel/execute`,
     { method: "POST", body, timeoutMs: 120_000 }
   );
+
+// ---------------------------------------------------------------------- MT5
+export interface Mt5Status {
+  available: boolean;
+  connected: boolean;
+  terminal: { name: string; company: string; build: number; path?: string } | null;
+  account: {
+    login_masked: string;
+    server: string;
+    currency: string;
+    leverage?: number;
+    trade_allowed?: boolean;
+  } | null;
+  last_ok: number | null;
+  last_error: string | null;
+  hint?: string;
+}
+
+export const fetchMt5Status = () =>
+  request<Mt5Status>(`/api/mt5/status`, { timeoutMs: 60_000 });
+
+export interface Mt5Instrument {
+  symbol: string;
+  display: string;
+  path: string;
+  visible: boolean;
+}
+
+export const fetchMt5Instruments = () =>
+  request<{ count: number; instruments: Mt5Instrument[] }>(`/api/mt5/instruments`, {
+    timeoutMs: 60_000,
+  });
+
+export interface Mt5Quote {
+  symbol: string;
+  bid: number;
+  ask: number;
+  spread: number;
+  time: number;
+  digits: number;
+  point: number;
+}
+
+export const fetchMt5Quote = (symbol: string) =>
+  request<Mt5Quote>(`/api/mt5/quote?symbol=${encodeURIComponent(symbol)}`);
+
+export interface Mt5Signal {
+  id: string;
+  instrument: string;
+  timeframe: string;
+  direction: "BUY" | "SELL" | "HOLD";
+  strategy: string;
+  entry_zone: [number, number] | null;
+  stop_loss: number | null;
+  take_profit: number[];
+  risk_reward: number | null;
+  reasoning: string;
+  confidence: number;
+  confidence_method: string;
+  regime: string;
+  evidence: { claim: string; source: string }[];
+  invalidation: string[];
+  created_at: number;
+  expires_at: number;
+  status: string;
+  duplicate?: boolean;
+  data_quality?: Record<
+    string,
+    { duplicates: number; missing: number; fresh: boolean; last_age_s: number | null }
+  >;
+  manual_entry_price?: number | null;
+  result_pnl_pct?: number | null;
+}
+
+export const analyzeMt5 = (symbol: string, timeframe: string, strategy?: string) =>
+  request<Mt5Signal>(`/api/mt5/analyze`, {
+    method: "POST",
+    body: { symbol, timeframe, strategy: strategy || null },
+    timeoutMs: 240_000,
+  });
+
+export const fetchMt5Signals = (status?: string) =>
+  request<{ count: number; signals: Mt5Signal[] }>(
+    `/api/mt5/signals${status ? `?status=${status}` : ""}`
+  );
+
+export const markMt5Executed = (id: string, entry_price?: number, note = "") =>
+  request<Mt5Signal>(`/api/mt5/signals/${id}/execute`, {
+    method: "POST",
+    body: { entry_price: entry_price ?? null, note },
+  });
+
+export const cancelMt5Signal = (id: string) =>
+  request<Mt5Signal>(`/api/mt5/signals/${id}/cancel`, { method: "POST" });
+
+export interface Mt5Trade {
+  id: string;
+  symbol: string;
+  direction: string;
+  entry: number;
+  exit: number;
+  pnl_pct: number;
+  exit_reason: string;
+  closed_at: number;
+}
+
+export const recordMt5Result = (
+  id: string,
+  entry_price: number,
+  exit_price: number,
+  exit_reason = "manual"
+) =>
+  request<Mt5Trade>(`/api/mt5/signals/${id}/result`, {
+    method: "POST",
+    body: { entry_price, exit_price, exit_reason },
+  });
+
+export interface Mt5Performance {
+  trades: number;
+  wins: number;
+  losses: number;
+  win_rate: number;
+  avg_pnl_pct: number;
+  total_pnl_pct: number;
+  recent: Mt5Trade[];
+}
+
+export const fetchMt5Performance = () =>
+  request<Mt5Performance>(`/api/mt5/performance`);

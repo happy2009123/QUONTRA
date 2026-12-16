@@ -211,6 +211,30 @@ class BacktestEngine:
 
         return self._execute(candles, strategy_key, timeframe, params or {}, cfg)
 
+    async def run_on_candles(
+        self,
+        candles: list[Candle],
+        strategy_key: str,
+        timeframe: str,
+        params: dict[str, Any] | None = None,
+        config: BacktestConfig | None = None,
+    ) -> BacktestResult:
+        """Backtest a strategy on caller-provided candles (no market-data fetch).
+
+        Used by integrations that own their data source (e.g. the MT5 broker
+        bridge) while reusing the exact same execution/statistics engine.
+        """
+        cfg = config or BacktestConfig()
+        if timeframe not in TIMEFRAME_SECONDS:
+            raise MarketDataError(f"Unsupported timeframe: {timeframe}")
+        if get_strategy(strategy_key) is None:
+            raise MarketDataError(f"Unknown strategy: {strategy_key}")
+        if len(candles) < cfg.warmup + 10:
+            raise MarketDataError(
+                f"Not enough candles for backtest ({len(candles)} < {cfg.warmup + 10})"
+            )
+        return self._execute(candles, strategy_key, timeframe, params or {}, cfg)
+
     def _execute(
         self,
         candles: list[Candle],

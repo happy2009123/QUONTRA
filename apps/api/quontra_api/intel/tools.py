@@ -36,6 +36,45 @@ class ToolBox:
     async def candles(self, market: str, symbol: str, timeframe: str, limit: int = 200) -> list[Candle]:
         return await self.md.candles(Market(market), symbol, timeframe, limit=limit)
 
+    @staticmethod
+    def snapshot_from_candles(cs: list[Candle]) -> dict[str, Any]:
+        """Per-timeframe trend/volatility/momentum facts from candles.
+
+        Shared by the intel orchestrator (market-data service) and the MT5
+        broker integration (terminal feed) so both judge the same way.
+        """
+        if len(cs) < 60:
+            return {"available": False, "error": f"only {len(cs)} candles"}
+        close = cs[-1].close
+        e20 = _last(ema(cs, 20))
+        e50 = _last(ema(cs, 50))
+        r = _last(rsi(cs, 14))
+        a = _last(atr(cs, 14))
+        upper, _mid, lower = bollinger(cs, 20, 2.0)
+        upper, lower = upper[-1], lower[-1]
+        width_pct = (upper - lower) / close * 100 if upper and lower and close else None
+        vols = [c.volume for c in cs[-21:-1] if c.volume > 0]
+        avg_vol = sum(vols) / len(vols) if vols else 0.0
+        prev_e20 = None
+        e20s = [v for v in ema(cs, 20) if v is not None]
+        if len(e20s) > 10:
+            prev_e20 = e20s[-11]
+        slope_pct = _pct(e20, prev_e20) if (e20 and prev_e20) else None
+        return {
+            "available": True,
+            "last": close,
+            "candles": len(cs),
+            "as_of": cs[-1].time,
+            "ema20": e20,
+            "ema50": e50,
+            "ema20_slope_pct": slope_pct,
+            "rsi14": r,
+            "atr14": a,
+            "atr_pct": (a / close * 100) if (a and close) else None,
+            "bb_width_pct": width_pct,
+            "volume_ratio": (cs[-1].volume / avg_vol) if avg_vol else None,
+        }
+
     async def snapshot(self, market: str, symbol: str, timeframes: list[str]) -> dict[str, Any]:
         """Per-timeframe trend/volatility/momentum facts. Missing data is
         reported as unavailable, never filled in."""
@@ -46,38 +85,7 @@ class ToolBox:
             except Exception as exc:
                 out[tf] = {"available": False, "error": str(exc)}
                 continue
-            if len(cs) < 60:
-                out[tf] = {"available": False, "error": f"only {len(cs)} candles"}
-                continue
-            close = cs[-1].close
-            e20 = _last(ema(cs, 20))
-            e50 = _last(ema(cs, 50))
-            r = _last(rsi(cs, 14))
-            a = _last(atr(cs, 14))
-            bb = bollinger(cs, 20, 2.0)
-            upper, _mid, lower = bb[0][-1], bb[1][-1], bb[2][-1]
-            width_pct = (upper - lower) / close * 100 if upper and lower and close else None
-            vols = [c.volume for c in cs[-21:-1] if c.volume > 0]
-            avg_vol = sum(vols) / len(vols) if vols else 0.0
-            prev_e20 = None
-            e20s = [v for v in ema(cs, 20) if v is not None]
-            if len(e20s) > 10:
-                prev_e20 = e20s[-11]
-            slope_pct = _pct(e20, prev_e20) if (e20 and prev_e20) else None
-            out[tf] = {
-                "available": True,
-                "last": close,
-                "candles": len(cs),
-                "as_of": cs[-1].time,
-                "ema20": e20,
-                "ema50": e50,
-                "ema20_slope_pct": slope_pct,
-                "rsi14": r,
-                "atr14": a,
-                "atr_pct": (a / close * 100) if (a and close) else None,
-                "bb_width_pct": width_pct,
-                "volume_ratio": (cs[-1].volume / avg_vol) if avg_vol else None,
-            }
+            out[tf] = self.snapshot_from_candles(cs)
         return out
 
     # ------------------------------------------------------------- structure

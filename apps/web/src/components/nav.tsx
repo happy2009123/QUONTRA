@@ -7,6 +7,7 @@ import {
   CandlestickChart,
   FlaskConical,
   Gauge,
+  Landmark,
   LayoutDashboard,
   Radio,
   Settings2,
@@ -32,6 +33,7 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
     items: [
       { href: "/screener", label: "Screener", icon: Gauge },
       { href: "/backtest", label: "Backtest", icon: FlaskConical },
+      { href: "/mt5", label: "MT5", icon: Landmark },
       { href: "/paper", label: "Paper", icon: Wallet },
     ],
   },

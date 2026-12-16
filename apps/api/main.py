@@ -18,6 +18,7 @@ Services exposed:
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -53,6 +54,8 @@ from quontra_api.intel import (
     analyze_intel,
     evaluate_outcome,
 )
+from quontra_api.mt5 import MT5Bridge
+from quontra_api.mt5_signals import SignalStore, build_mt5_signal, performance_stats
 from quontra_api.notifications import NotificationService, NotificationSettings
 from quontra_api.paper import PaperTradingEngine
 from quontra_api.strategies import CATEGORIES, list_strategies, market_recommended
@@ -76,6 +79,9 @@ intel_guard = ExecutionGuard(Limits())
 _intel_watch: dict[str, dict[str, Any]] = {}
 _intel_outcomes: list[dict[str, Any]] = []
 _intel_history: list[dict[str, Any]] = []
+mt5_bridge = MT5Bridge()
+mt5_signals = SignalStore()
+_mt5_trades: list[dict[str, Any]] = []
 
 
 async def persist_signal(signal: dict[str, Any]) -> None:
@@ -547,9 +553,63 @@ async def _intel_monitor() -> None:
                     pass
 
 
+def _check_mt5_bridge(request: Request | None) -> None:
+    """Optional shared-token gate for the local MT5 bridge."""
+    token = os.environ.get("MT5_BRIDGE_TOKEN") or ""
+    if not token:
+        return
+    supplied = request.headers.get("x-mt5-bridge-token") if request is not None else None
+    if supplied != token:
+        raise HTTPException(status_code=403, detail="invalid MT5 bridge token")
+
+
+async def _mt5_sweep() -> None:
+    """Expire stale MT5 signals and invalidate those whose stop was crossed.
+
+    Read-only: it never places, modifies or closes any order.
+    """
+    prices: dict[str, float] = {}
+    active = mt5_signals.active_all()
+    if mt5_bridge.available:
+        seen: set[str] = set()
+        for s in active[:8]:
+            sym = s["instrument"]
+            if sym in seen:
+                continue
+            seen.add(sym)
+            try:
+                q = await mt5_bridge.quote(sym)
+                prices[sym] = (float(q["bid"]) + float(q["ask"])) / 2.0
+            except Exception:
+                continue
+    changed = mt5_signals.sweep(int(time.time()), prices)
+    if changed and db.configured:
+        for s in changed:
+            try:
+                await db.insert(
+                    "mt5_signal_events",
+                    {
+                        "id": str(uuid.uuid4()),
+                        "user_id": s.get("user_id"),
+                        "signal_id": s["id"],
+                        "event": s["status"],
+                        "payload": {
+                            "price": s.get("invalidated_price"),
+                            "expires_at": s.get("expires_at"),
+                        },
+                    },
+                )
+            except Exception:
+                pass
+
+
 async def _alerts_loop() -> None:
     while True:
         await asyncio.sleep(30)
+        try:
+            await _mt5_sweep()
+        except Exception:
+            pass
         if not db.configured:
             continue
         try:
@@ -692,6 +752,23 @@ class IntelExecuteRequest(BaseModel):
     price: float | None = None
     stop_loss: float | None = None
     take_profit: float | None = None
+
+
+class Mt5AnalyzeRequest(BaseModel):
+    symbol: str = Field(min_length=1, max_length=64)
+    timeframe: str = "1h"
+    strategy: str | None = None
+
+
+class Mt5ExecuteConfirmRequest(BaseModel):
+    entry_price: float | None = Field(default=None, gt=0)
+    note: str = Field(default="", max_length=300)
+
+
+class Mt5ResultRequest(BaseModel):
+    entry_price: float = Field(gt=0)
+    exit_price: float = Field(gt=0)
+    exit_reason: str = Field(default="manual", max_length=200)
 
 
 class PaperOrderRequest(BaseModel):
@@ -2094,6 +2171,292 @@ async def intel_execute(
     )
     result = await paper_order(paper_body, user=user, request=request)
     return {"guard": audit, **result}
+
+
+# ------------------------------------------------------------ MT5 integration
+# SIGNAL-ONLY: no order_send / position modification / trade closing exists
+# anywhere in this integration. The user executes every trade manually in
+# their own MT5 terminal and confirms it back to QUONTRA.
+
+
+def _mt5_bridge_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, ValueError):
+        return HTTPException(status_code=400, detail=str(exc))
+    return HTTPException(status_code=502, detail=f"MT5 bridge error: {exc}")
+
+
+async def _mt5_event(user_id: str, signal: dict[str, Any], event: str) -> None:
+    if not db.configured:
+        return
+    try:
+        await db.insert(
+            "mt5_signal_events",
+            {
+                "id": str(uuid.uuid4()),
+                "user_id": user_id,
+                "signal_id": signal["id"],
+                "event": event,
+                "payload": {
+                    "status": signal.get("status"),
+                    "manual_entry_price": signal.get("manual_entry_price"),
+                    "result_pnl_pct": signal.get("result_pnl_pct"),
+                },
+            },
+        )
+    except Exception:
+        pass
+
+
+@app.get("/api/mt5/status")
+async def mt5_status(
+    request: Request = None,
+    user: AuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    check_rate(request)
+    _check_mt5_bridge(request)
+    return await mt5_bridge.status()
+
+
+@app.get("/api/mt5/instruments")
+async def mt5_instruments(
+    request: Request = None,
+    user: AuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    check_rate(request)
+    _check_mt5_bridge(request)
+    if not mt5_bridge.available:
+        raise HTTPException(status_code=503, detail="MT5 bridge unavailable on this host")
+    try:
+        rows = await mt5_bridge.instruments()
+    except Exception as exc:
+        raise _mt5_bridge_error(exc)
+    return {"count": len(rows), "instruments": rows}
+
+
+@app.get("/api/mt5/quote")
+async def mt5_quote(
+    symbol: str = Query(min_length=1),
+    request: Request = None,
+    user: AuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    check_rate(request)
+    _check_mt5_bridge(request)
+    try:
+        return await mt5_bridge.quote(symbol)
+    except Exception as exc:
+        raise _mt5_bridge_error(exc)
+
+
+@app.get("/api/mt5/spec")
+async def mt5_spec(
+    symbol: str = Query(min_length=1),
+    request: Request = None,
+    user: AuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    check_rate(request)
+    _check_mt5_bridge(request)
+    try:
+        return await mt5_bridge.spec(symbol)
+    except Exception as exc:
+        raise _mt5_bridge_error(exc)
+
+
+@app.get("/api/mt5/candles")
+async def mt5_candles(
+    symbol: str = Query(min_length=1),
+    timeframe: str = Query(default="1h"),
+    limit: int = Query(default=200, ge=10, le=2000),
+    request: Request = None,
+    user: AuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    check_rate(request)
+    _check_mt5_bridge(request)
+    try:
+        data = await mt5_bridge.candles(symbol, timeframe, limit)
+    except Exception as exc:
+        raise _mt5_bridge_error(exc)
+    return {
+        "symbol": data["symbol"],
+        "timeframe": data["timeframe"],
+        "count": len(data["candles"]),
+        "duplicates": data["duplicates"],
+        "missing": data["missing"],
+        "fresh": data["fresh"],
+        "last_age_s": data["last_age_s"],
+        "candles": [c.to_dict() for c in data["candles"]],
+    }
+
+
+@app.post("/api/mt5/analyze")
+async def mt5_analyze(
+    body: Mt5AnalyzeRequest,
+    request: Request,
+    user: AuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    check_rate(request)
+    _check_mt5_bridge(request)
+    if not mt5_bridge.available:
+        raise HTTPException(status_code=503, detail="MT5 bridge unavailable on this host")
+    tfs = [body.timeframe]
+    for tf in ("4h", "1D"):
+        if tf != body.timeframe:
+            tfs.append(tf)
+    candles_by_tf: dict[str, Any] = {}
+    quality: dict[str, Any] = {}
+    for tf in tfs:
+        try:
+            data = await mt5_bridge.candles(body.symbol, tf, 200)
+        except Exception as exc:
+            if tf == body.timeframe:
+                raise _mt5_bridge_error(exc)
+            continue  # higher timeframe is supporting evidence only
+        candles_by_tf[tf] = data["candles"]
+        quality[tf] = {
+            k: data[k] for k in ("duplicates", "missing", "fresh", "last_age_s")
+        }
+    if not quality.get(body.timeframe, {}).get("fresh", False):
+        raise HTTPException(
+            status_code=409,
+            detail="broker feed is stale for this timeframe - refresh the terminal and retry",
+        )
+
+    signal = await build_mt5_signal(
+        body.symbol, body.timeframe, candles_by_tf, backtester, body.strategy
+    )
+    signal["data_quality"] = quality
+    record, duplicate = mt5_signals.add(user.id, signal)
+    if db.configured and not duplicate:
+        try:
+            await db.insert(
+                "mt5_signals",
+                {
+                    "id": record["id"],
+                    "user_id": user.id,
+                    "instrument": record["instrument"],
+                    "direction": record["direction"],
+                    "timeframe": record["timeframe"],
+                    "strategy": record["strategy"],
+                    "confidence": record["confidence"],
+                    "status": record["status"],
+                    "payload": record,
+                    "expires_at": datetime.fromtimestamp(
+                        record["expires_at"], tz=timezone.utc
+                    ).isoformat(),
+                },
+            )
+        except Exception:
+            pass
+    return {"duplicate": duplicate, **record}
+
+
+@app.get("/api/mt5/signals")
+async def mt5_signals_list(
+    status: str | None = Query(default=None),
+    user: AuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    rows = mt5_signals.list_for(user.id, status)
+    return {"count": len(rows), "signals": rows}
+
+
+@app.post("/api/mt5/signals/{signal_id}/execute")
+async def mt5_mark_executed(
+    signal_id: str,
+    body: Mt5ExecuteConfirmRequest,
+    user: AuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    """User confirms they manually executed the setup in their terminal."""
+    s = mt5_signals.update(
+        user.id,
+        signal_id,
+        {
+            "status": "executed",
+            "executed_at": int(time.time()),
+            "manual_entry_price": body.entry_price,
+            "note": body.note,
+        },
+    )
+    if s is None:
+        raise HTTPException(status_code=404, detail="signal not found")
+    await _mt5_event(user.id, s, "executed")
+    return s
+
+
+@app.post("/api/mt5/signals/{signal_id}/cancel")
+async def mt5_cancel(
+    signal_id: str,
+    user: AuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    s = mt5_signals.update(
+        user.id, signal_id, {"status": "cancelled", "cancelled_at": int(time.time())}
+    )
+    if s is None:
+        raise HTTPException(status_code=404, detail="signal not found")
+    await _mt5_event(user.id, s, "cancelled")
+    return s
+
+
+@app.post("/api/mt5/signals/{signal_id}/result")
+async def mt5_record_result(
+    signal_id: str,
+    body: Mt5ResultRequest,
+    user: AuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Record the user's actual entry/exit after manual trading."""
+    s = mt5_signals.get(user.id, signal_id)
+    if s is None:
+        raise HTTPException(status_code=404, detail="signal not found")
+    sign = 1 if s["direction"] == "BUY" else -1
+    pnl_pct = round((body.exit_price - body.entry_price) / body.entry_price * 100 * sign, 4)
+    trade = {
+        "id": str(uuid.uuid4()),
+        "signal_id": signal_id,
+        "user_id": user.id,
+        "symbol": s["instrument"],
+        "direction": s["direction"],
+        "entry": body.entry_price,
+        "exit": body.exit_price,
+        "pnl_pct": pnl_pct,
+        "exit_reason": body.exit_reason,
+        "closed_at": int(time.time()),
+    }
+    _mt5_trades.append(trade)
+    mt5_signals.update(
+        user.id,
+        signal_id,
+        {
+            "status": "closed",
+            "result_pnl_pct": pnl_pct,
+            "closed_at": trade["closed_at"],
+        },
+    )
+    if db.configured:
+        try:
+            await db.insert(
+                "mt5_trades",
+                {
+                    "id": trade["id"],
+                    "user_id": user.id,
+                    "signal_id": signal_id,
+                    "symbol": trade["symbol"],
+                    "direction": trade["direction"],
+                    "entry_price": trade["entry"],
+                    "exit_price": trade["exit"],
+                    "pnl_pct": trade["pnl_pct"],
+                    "exit_reason": trade["exit_reason"],
+                },
+            )
+        except Exception:
+            pass
+    await _mt5_event(user.id, {**s, "result_pnl_pct": pnl_pct}, "closed")
+    return trade
+
+
+@app.get("/api/mt5/performance")
+async def mt5_performance(
+    user: AuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    trades = [t for t in _mt5_trades if t.get("user_id") == user.id]
+    return {**performance_stats(trades), "recent": trades[-10:]}
 
 
 # ------------------------------------------------------------------- admin

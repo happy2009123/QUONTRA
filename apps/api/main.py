@@ -44,6 +44,7 @@ from quontra_api.marketdata import (
     TIMEFRAME_SECONDS,
 )
 from quontra_api.monitor import SignalMonitor, WatchTarget
+from quontra_api.nl_screen import parse_screen_query
 from quontra_api.notifications import NotificationService, NotificationSettings
 from quontra_api.paper import PaperTradingEngine
 from quontra_api.strategies import CATEGORIES, list_strategies, market_recommended
@@ -607,6 +608,12 @@ class PortfolioBacktestRequest(BaseModel):
     min_confidence: int = 0
     fixed_target_r: float | None = Field(default=None, gt=0, le=20)
     regime_ema: int | None = Field(default=None, ge=2, le=2000)
+
+
+class NlScreenRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=300)
+    market: str | None = None
+    limit: int = Field(default=50, ge=1, le=60)
 
 
 class PaperOrderRequest(BaseModel):
@@ -1679,33 +1686,12 @@ _screener_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 _SCREENER_TTL_S = 60
 
 
-@app.get("/api/screener")
-async def screener(
-    market: str = Query(..., description="crypto | india | forex | indices"),
-    limit: int = Query(default=40, ge=1, le=60),
-    request: Request = None,
-) -> dict[str, Any]:
-    """Daily-OHLC screen for a market: last price, day change, range, volume.
-
-    One daily candle per instrument (end_time=now → freshness checks skipped),
-    fetched with bounded concurrency and cached for 60s.
-    """
-    check_rate(request)
-    try:
-        m = Market(market)
-    except ValueError:
-        raise HTTPException(
-            status_code=400, detail="market must be crypto, india, forex or indices"
-        )
+async def _screen_market(m: Market, limit: int) -> list[dict[str, Any]]:
+    """Daily-OHLC rows for one market (shared 60s cache)."""
     cache_key = f"{m.value}:{limit}"
     cached = _screener_cache.get(cache_key)
     if cached and time.time() - cached[0] < _SCREENER_TTL_S:
-        return {
-            "market": m.value,
-            "count": len(cached[1]),
-            "cached": True,
-            "rows": cached[1],
-        }
+        return cached[1]
     try:
         instruments = await md_service.instruments(m)
     except Exception as exc:
@@ -1717,9 +1703,7 @@ async def screener(
     async def one(inst: Any) -> dict[str, Any] | None:
         async with sem:
             try:
-                cs = await md_service.candles(
-                    m, inst.symbol, "1D", limit=2, end_time=now
-                )
+                cs = await md_service.candles(m, inst.symbol, "1D", limit=2, end_time=now)
             except Exception:
                 return None  # provider hiccup — row simply omitted
         if not cs:
@@ -1749,7 +1733,93 @@ async def screener(
             : len(_screener_cache) - 12
         ]:
             _screener_cache.pop(key, None)
-    return {"market": m.value, "count": len(rows), "cached": False, "rows": rows}
+    return rows
+
+
+@app.get("/api/screener")
+async def screener(
+    market: str = Query(..., description="crypto | india | forex | indices"),
+    limit: int = Query(default=40, ge=1, le=60),
+    request: Request = None,
+) -> dict[str, Any]:
+    """Daily-OHLC screen for a market: last price, day change, range, volume.
+
+    One daily candle per instrument (end_time=now → freshness checks skipped),
+    fetched with bounded concurrency and cached for 60s.
+    """
+    check_rate(request)
+    try:
+        m = Market(market)
+    except ValueError:
+        raise HTTPException(
+            status_code=400, detail="market must be crypto, india, forex or indices"
+        )
+    cache_key = f"{m.value}:{limit}"
+    hit = _screener_cache.get(cache_key)
+    cached = bool(hit and time.time() - hit[0] < _SCREENER_TTL_S)
+    rows = await _screen_market(m, limit)
+    return {"market": m.value, "count": len(rows), "cached": cached, "rows": rows}
+
+
+@app.post("/api/screener/nl")
+async def screener_nl(
+    body: NlScreenRequest,
+    request: Request = None,
+) -> dict[str, Any]:
+    """Natural-language screen: the query is translated into mechanical
+    filters, then applied by the deterministic screener over real rows."""
+    check_rate(request)
+    spec = parse_screen_query(body.query, body.market or "crypto")
+    try:
+        m = Market(spec["market"])
+    except ValueError:
+        raise HTTPException(status_code=400, detail="could not determine market")
+    rows = await _screen_market(m, 60)
+
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        chg = r.get("change_pct")
+        if spec["min_change_pct"] is not None and (
+            chg is None or chg < spec["min_change_pct"]
+        ):
+            continue
+        if spec["max_change_pct"] is not None and (
+            chg is None or chg > spec["max_change_pct"]
+        ):
+            continue
+        last = r.get("last") or 0.0
+        if spec["min_price"] is not None and last < spec["min_price"]:
+            continue
+        if spec["max_price"] is not None and last > spec["max_price"]:
+            continue
+        if spec["min_volume"] is not None and (r.get("volume") or 0) < spec["min_volume"]:
+            continue
+        span = (r.get("high") or 0.0) - (r.get("low") or 0.0)
+        pos = ((last - (r.get("low") or 0.0)) / span) if span > 0 else 0.5
+        if spec["range_pos_min"] is not None and pos < spec["range_pos_min"]:
+            continue
+        if spec["range_pos_max"] is not None and pos > spec["range_pos_max"]:
+            continue
+        out.append(r)
+
+    key = spec["sort"]
+    desc = spec["desc"]
+
+    def sort_key(r: dict[str, Any]) -> float:
+        v = r.get(key)
+        if v is None:
+            return float("-inf") if desc else float("inf")
+        return v
+
+    out.sort(key=sort_key, reverse=desc)
+    out = out[: min(spec["limit"], body.limit)]
+    return {
+        "query": body.query,
+        "market": m.value,
+        "spec": spec,
+        "count": len(out),
+        "rows": out,
+    }
 
 
 # ------------------------------------------------------------------- admin

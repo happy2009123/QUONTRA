@@ -37,11 +37,13 @@ class SupabaseClient:
         resp = await self._client.post(
             f"{self.url}/rest/v1/{table}",
             json=row,
-            headers=self._headers(),
+            # Supabase PostgREST returns an empty 201 by default; ask for the row.
+            headers={**self._headers(), "Prefer": "return=representation"},
         )
         if resp.status_code >= 400:
             raise RuntimeError(f"supabase insert {table}: {resp.text[:300]}")
-        data = resp.json()
+        text = (resp.text or "").strip()
+        data = resp.json() if text else None
         return data[0] if isinstance(data, list) and data else data
 
     async def upsert(self, table: str, row: dict[str, Any], on_conflict: str) -> dict[str, Any] | None:
@@ -50,12 +52,16 @@ class SupabaseClient:
         resp = await self._client.post(
             f"{self.url}/rest/v1/{table}",
             json=row,
-            headers={**self._headers(), "Prefer": "resolution=merge-duplicates"},
+            headers={
+                **self._headers(),
+                "Prefer": "resolution=merge-duplicates,return=representation",
+            },
             params={"on_conflict": on_conflict},
         )
         if resp.status_code >= 400:
             raise RuntimeError(f"supabase upsert {table}: {resp.text[:300]}")
-        data = resp.json()
+        text = (resp.text or "").strip()
+        data = resp.json() if text else None
         return data[0] if isinstance(data, list) and data else data
 
     async def select(
